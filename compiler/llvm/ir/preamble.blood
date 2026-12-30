@@ -216,6 +216,12 @@ pub fn collect_ccall_decls(m: BirModule, mut memo: EmitMemo, target: LlvmTarget,
     let pw = target_ptr_width(target)
     let rt_names = ccall_rt_c_names(target, sig)
     push_c_decls(mut set, rt_names, target)
+    // Solace `fails { Errno }` reads `_errnop` (a negative Haiku status_t) through
+    // `@__blood_solace_errno`; each shard that can make a failible C call carries its own
+    // internal copy ([[solace_errno_helper_ir]]), like `argv_helper_rows` below.
+    if target is LlvmTarget.X86_64Solace {
+        set.push(text_def_row("@__blood_solace_errno", solace_errno_helper_ir(), true))
+    }
     let needs_b32_trap: bool = false
     for p in sig.params {
         if p is CParam.Argv { set.append_move(argv_helper_rows(pw)) }

@@ -579,6 +579,7 @@ priv const DECL_FUTEX_SYSCALL_LINE_NONLAZY: str = base_c_decl_line_nonlazy("sysc
 priv const DECL_FUTEX_OS_SYNC_WAKE_ALL_LINE: str =
     base_c_decl_line("os_sync_wake_by_address_all", PtrWidth.B64)
 priv const DECL_FUTEX_WAKE_BY_ADDRESS_ALL_LINE: str = base_c_decl_line("WakeByAddressAll", PtrWidth.B64)
+priv const DECL_SOLACE_PARK_WAKE_LINE: str = base_c_decl_line("__blood_solace_park_wake", PtrWidth.B64)
 
 /// `@__blood_futex_wake_all`'s Linux/Android `SYS_futex` declaration and helper. `nr` is the
 /// target's `SYS_futex` number: `98` asm-generic (AArch64 Linux and Android) and `202` x86-64.
@@ -625,6 +626,13 @@ priv fn write_mutex_unwind(mut out: str, link: str, target: LlvmTarget) {
         }
         LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => {
             out.push("define internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
+        }
+        // Solace has no futex `syscall`: wake goes through the runtime shim's pthread
+        // mutex/cond table (`__blood_solace_park_wake`, defined in `solace_abi.c`); a parker
+        // that wakes with its word unchanged re-checks and re-parks (FUTEX_WAIT semantics).
+        LlvmTarget.X86_64Solace => {
+            out.push(DECL_SOLACE_PARK_WAKE_LINE)
+            out.push("\ndefine internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  call void @__blood_solace_park_wake(i64 %a, i32 2147483647)\n  ret void\n}\n\n")
         }
         .Aarch64Linux | .Aarch64Android => push_futex_syscall_wake_all(mut out, target, "98")
         .X86_64Linux => push_futex_syscall_wake_all(mut out, target, "202")

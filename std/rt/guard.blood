@@ -146,7 +146,7 @@ pub const GUARD_PAYLOAD_FILL_MAX: u64 = 4096u64;
 pub const GUARD_FIRST_PAGE: u64 = 1u64;
 
 /// The host page-size query is the one libc call the vault makes by name.
-@target(os: "linux", os: "macos")
+@target(os: "linux", os: "macos", os: "solace")
 priv shareable extern service GuardPageSys {
     fn getpagesize() -> i32 = "getpagesize";
 }
@@ -884,7 +884,7 @@ priv fn guard_warn_once(ctl: u64, bit: u64, msg: str) {
     let prev: u64 = std.rt.atomic_fetch_or_at<u64>(at, bit, .AcqRel)
     if (prev & bit) == 0u64 {
         let (ptr, len, _): (u64, u64, u64) = rt_str_parts(msg)
-        if std.os.target_os() < 2u8 {
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8) {
             let _ = prof_write_all(2i32, ptr, len)
         } else if std.os.target_os() == 2u8 {
             blood_rt_diag_write(ptr, len)

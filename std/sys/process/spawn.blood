@@ -795,6 +795,31 @@ priv fn spawn_child_with_mode(
 /// group (and setting its initial signal mask for `SpawnGroup.Masked`): returns `0` or the failing
 /// `errno`.
 ///
+/// Starts the child through `posix_spawnp`, answering `0` or a POSIX errno. On Solace the raw
+/// return is normalized: a positive value is already a POSIX errno from libroot's fork path,
+/// and a negative one is a Haiku `status_t` from its load-image path.
+priv fn spawn_call(
+    mut pid: std.sys.SpawnPid,
+    path: str,
+    actions: Option<std.sys.SpawnActions>,
+    attrs: Option<std.sys.SpawnAttrs>,
+    argv: Vec<str>,
+    envp: Vec<str>,
+) -> i32 needs { std.sys.ProcSys } {
+    if std.os.target() is .Solace {
+        let rc: i32 = std.sys.ProcSys.solace_spawn_attrs(mut pid, path, actions, attrs, argv, envp)
+        if rc == 0i32 { return 0i32 }
+        if rc > 0i32 { return rc }
+        return std.rt.rt_haiku_status_to_errno(rc)
+    };
+    try {
+        std.sys.ProcSys.spawn_attrs(mut pid, path, actions, attrs, argv, envp)?
+        0i32
+    } catch {
+        std.os.Errno { code } => code,
+    }
+}
+
 /// The child never inherits what an open `SignalWatcher` or owning `SigpipeGuard` did to this
 /// process ([[std.sys.WatchedSpawn]]): `POSIX_SPAWN_SETSIGDEF` resets the `SIG_IGN` they installed
 /// (Darwin watchers and Linux/Darwin owning `SigpipeGuard`), which `exec` keeps, and on Linux
@@ -821,7 +846,7 @@ priv fn spawn_in(mut pid: std.sys.SpawnPid, path: str, actions: std.sys.SpawnAct
     let sigdef_flag: i16 = if sigdef_bits != 0u64 { std.sys.SPAWN_SETSIGDEF } else { 0i16 };
     let attr_flags: i16 = setsid_flag | pgroup_flag | mask_flag | sigdef_flag;
     if attr_flags == 0i16 {
-        return try { std.sys.ProcSys.spawn_attrs(mut pid, path, acts, Option.None, argv, envp)? } catch { std.os.Errno { code } => code }
+        return spawn_call(mut pid, path, acts, Option.None, argv, envp)
     };
     let attrs: std.sys.SpawnAttrs = std.sys.SpawnAttrs { words: [0; 48] };
     let init: i32 = std.sys.ProcSys.attrs_init(mut attrs);
@@ -850,7 +875,7 @@ priv fn spawn_in(mut pid: std.sys.SpawnPid, path: str, actions: std.sys.SpawnAct
     let rc: i32 = if defaulted != 0 {
         defaulted
     } else {
-        try { std.sys.ProcSys.spawn_attrs(mut pid, path, acts, Option.Some(set), argv, envp)? } catch { std.os.Errno { code } => code }
+        spawn_call(mut pid, path, acts, Option.Some(set), argv, envp)
     };
     let _ = std.sys.ProcSys.attrs_destroy(mut attrs);
     rc
@@ -959,7 +984,7 @@ priv fn stream_action(mut child: std.sys.Child, stream: std.sys.Stream, fd: i32)
 }
 
 /// `F_DUPFD_CLOEXEC`'s number on each POSIX host, for [[lift_above_stdio]]'s relocation.
-priv const F_DUPFD_CLOEXEC: i32 = if std.os.linux() { 1030 } else { 67 };
+priv const F_DUPFD_CLOEXEC: i32 = if std.os.target() is .Solace { 512 } else if std.os.linux() { 1030 } else { 67 };
 
 /// Relocates a pipe descriptor below `3` to `>= 3` with `FD_CLOEXEC` set so `posix_spawn`'s
 /// `dup2(..., 0/1/2)` actions never self-dup (leaving `FD_CLOEXEC` set on Darwin) or clobber

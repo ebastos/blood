@@ -54,7 +54,7 @@ priv fn lent_write(raw: i32, n: u64) -> bool needs { std.os.Libc } {
 
 /// Hands `f` the two ends of a pipe.
 priv fn lent_with_pipe(f: |i32, i32| -> ()) needs { std.os.Libc } fails { std.os.Errno } {
-    if std.os.target_os() >= 2 { fail std.os.Errno { code: std.os.ENOSYS } }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3) { fail std.os.Errno { code: std.os.ENOSYS } }
     let ends = std.sys.PipePair { read: -1, write: -1 }
     provide { LentPipe } { let _ = LentPipe.pipe(mut ends)? }
     let rx: std.os.Fd = std.os.from_raw(ends.read)
@@ -123,7 +123,7 @@ priv fn lent_all_back() -> bool {
 
 @timeout(ms: 30000)
 test "a queued connect runs while every slot and the owner wait in a raw unix_accept" {
-    if std.os.target_os() >= 2 { return }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3) { return }
     provide { std.os.Libc, std.tasks.Tasks = std.tasks.PoolTasks } {
         if !lent_threads_ok() { return }
         let root: str = std.os.temp_dir("/tmp", "lent_accept")?
@@ -140,7 +140,7 @@ test "a queued connect runs while every slot and the owner wait in a raw unix_ac
 
 @timeout(ms: 30000)
 test "a queued write runs while every slot and the owner wait in a raw pipe read" {
-    if std.os.target_os() >= 2 { return }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3) { return }
     provide { std.os.Libc, std.tasks.Tasks = std.tasks.PoolTasks } {
         if !lent_threads_ok() { return }
         lent_with_pipe(|rx, tx| { assert lent_stall_ends("", rx, tx) && lent_all_back() })?
@@ -149,7 +149,7 @@ test "a queued write runs while every slot and the owner wait in a raw pipe read
 
 @timeout(ms: 30000)
 test "a loan stays out for one job after another while every slot waits in a raw pipe read" {
-    if std.os.target_os() >= 2 { return }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3) { return }
     provide { std.os.Libc, std.tasks.Tasks = std.tasks.PoolTasks } {
         if !lent_threads_ok() { return }
         lent_with_pipe(|rx, tx| {
@@ -197,7 +197,7 @@ priv fn lent_narrowed_child() -> bool {
 }
 
 test "no rescue thread starts beside the start of the first carrier" {
-    if std.os.target_os() >= 2 { return }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3) { return }
     assert lent_in_child(lent_narrowed_child)?
 }
 
@@ -214,7 +214,7 @@ priv fn lent_last_thread_child() -> bool {
 }
 
 test "the last thread the budget allows goes to a carrier, and the rescue thread needs none" {
-    if std.os.target_os() >= 2 { return }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3) { return }
     assert lent_in_child(lent_last_thread_child)?
 }
 
@@ -315,7 +315,7 @@ priv fn lent_host_shows_threads() -> bool needs { std.os.Libc } {
 
 @timeout(ms: 30000)
 test "one thread can tell how much CPU another one used and whether it wants more" {
-    if std.os.target_os() >= 2 { return }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3) { return }
     assert thread_look(0) == (0, false)
     let mine = thread_cpu_clock()
     defer thread_clock_drop(mine)
@@ -335,7 +335,7 @@ priv fn lent_hold(page: u64, slot: u64, clock: u64) {
 
 @timeout(ms: 30000)
 test "a thread new in a slot is looked at by its own clock" {
-    if std.os.target_os() >= 2 || std.perf.steps() != 0 { return }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3) || std.perf.steps() != 0 { return }
     let page: u64 = r5_zero_buf(POOL_PAGE_BYTES)
     defer rt_free(page)
     pool_st(page + POOL_WIDTH_OFF, POOL_SLOTS)
@@ -356,7 +356,7 @@ test "a thread new in a slot is looked at by its own clock" {
 
 @timeout(ms: 30000)
 test "a sample tells holders that sleep from those that compute or move on, past 64 slots too" {
-    if std.os.target_os() >= 2 || std.perf.steps() != 0 { return }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3) || std.perf.steps() != 0 { return }
     let page: u64 = r5_zero_buf(POOL_PAGE_BYTES)
     defer rt_free(page)
     defer pool_chunk_unmap(pool_chunk_at(page, 1))
@@ -410,7 +410,7 @@ priv fn lent_next(s: Sleeper, target: u64, lent: u64, asleep: u64, awake: u64, m
 
 @timeout(ms: 30000)
 test "the pool lends one token more than it has stalled holders, and only for ones that sleep" {
-    if std.os.target_os() >= 2 || std.perf.steps() != 0 { return }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3) || std.perf.steps() != 0 { return }
     provide { std.os.Libc } {
         lent_with_sleeper(|s| {
             assert lent_next(s, 4, 0, 4, 0, 0, true) == 1

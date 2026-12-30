@@ -309,7 +309,7 @@ test "send_vectored2 reports partial writes on a small send buffer and EAGAIN wh
 }
 
 test "send_vectored2 fails on a closed peer without dying of SIGPIPE" {
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return }
     provide { std.os.Libc, std.sys.Net.Live, std.sys.ProcSys, std.sys.SleepSys } {
         let (client, server) = real_pair()?
         defer std.os.close_quiet(move client)
@@ -589,7 +589,7 @@ test "Fs.native_fd answers Some only for SystemFs host descriptors" {
 }
 
 test "sendfile on a client socket fails under SIG_DFL without killing the process" {
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return }
     provide { std.os.Libc, std.sys.Net.Live, std.sys.SystemFs, std.sys.ProcSys, std.sys.SleepSys } {
         let dir: str = std.os.temp_dir("/tmp", "b2_net_sendfile_sigpipe")?
         defer { let _ = (try std.os.remove_all(dir)).ok() }
@@ -611,7 +611,7 @@ test "sendfile on a client socket fails under SIG_DFL without killing the proces
 }
 
 test "sendfile on an accepted socket with a closed client fails under SIG_DFL" {
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return }
     provide { std.os.Libc, std.sys.Net.Live, std.sys.SystemFs, std.sys.ProcSys, std.sys.SleepSys } {
         let dir: str = std.os.temp_dir("/tmp", "b2_net_sendfile_accept_sigpipe")?
         defer { let _ = (try std.os.remove_all(dir)).ok() }

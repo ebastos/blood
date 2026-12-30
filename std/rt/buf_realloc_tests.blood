@@ -726,7 +726,7 @@ test "Darwin huge realloc boundary routes > 2 MiB cross-size resizes to copy-and
     let max_items = DARWIN_REALLOC_MAX_BYTES - BUF_GUARD_BYTES
     assert max_items == 2_097_144
     let san = rt_sanitize_flags()
-    if std.os.target_os() < 2u8 {
+    if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) {
         let saved = tls_get(TLS_FLAGS)
         buf_flush()
         let keep_mask = CACHE_SAN_ACTIVE ^ 0xFFFF_FFFF_FFFF_FFFFu64
@@ -748,7 +748,7 @@ test "Darwin huge realloc boundary routes > 2 MiB cross-size resizes to copy-and
         assert rr_can_realloc(max_words, big_words, 8, 8)
         assert rr_can_realloc(max_words + 1, big_words, 8, 8) == !is_darwin
     }
-    if std.os.target_os() < 2u8 && std.perf.steps() == 0 && (san & CACHE_GUARD_ON) == 0 {
+    if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) && std.perf.steps() == 0 && (san & CACHE_GUARD_ON) == 0 {
         let start_cap: u64 = 2_097_152
         let mid_cap: u64 = 4_194_304
         let p = buf_alloc_checked(start_cap, 1, 0)

@@ -531,7 +531,7 @@ priv fn push_unwind_writer(mut out: str, link: str, target: LlvmTarget, layout: 
     push_buf_copy_cstr(mut out, "hdr", CRASH_HDR)
     let sig_rows: [(i32, RtCstr); 6] = [
         (11, CRASH_SIGSEGV), (layout.sigbus, CRASH_SIGBUS), (4, CRASH_SIGILL),
-        (8, CRASH_SIGFPE), (5, CRASH_SIGTRAP), (6, CRASH_SIGABRT),
+        (8, CRASH_SIGFPE), (layout.sigtrap, CRASH_SIGTRAP), (6, CRASH_SIGABRT),
     ]
     let cur_p: str = CRASH_SIGUNK.sym
     let cur_l: str = "${CRASH_SIGUNK.text.len()}"
@@ -558,7 +558,7 @@ priv fn push_unwind_writer(mut out: str, link: str, target: LlvmTarget, layout: 
     out.push("  br label %hdr_nl\nhdr_nl:\n")
     push_buf_copy_cstr(mut out, "hnl", CRASH_NL)
     out.push("  br label %hdr_flush\nhdr_flush:\n")
-    push_buf_flush(mut out, "hdr", errno_fn)
+    push_buf_flush(mut out, "hdr", errno_fn, target)
     push_unwind_collect(mut out, layout)
     out.push("  %total_init = load i64, ptr %nf, align 8\n  %has_fr = icmp ne i64 %total_init, 0\n  br i1 %has_fr, label %sym_init, label %bt_hdr\nsym_init:\n")
     if is_darwin { push_sym_init_darwin(mut out, image) } else { push_sym_init_linux(mut out, errno_fn) }
@@ -570,7 +570,7 @@ priv fn push_unwind_writer(mut out: str, link: str, target: LlvmTarget, layout: 
         "  br i1 %pdone, label %pr_end, label %pr_chk\npr_chk:\n  %curp = load i64, ptr %pos, align 8",
         "  %high = icmp uge i64 %curp, 3584\n  br i1 %high, label %pr_fl, label %pr_body\npr_fl:",
     ])
-    push_buf_flush(mut out, "mid", errno_fn)
+    push_buf_flush(mut out, "mid", errno_fn, target)
     out.push("  br label %pr_body\npr_body:\n")
     push_buf_copy_cstr(mut out, "fr", CRASH_FRM)
     push_buf_dec(mut out, "fi", "%pi")
@@ -597,7 +597,7 @@ priv fn push_unwind_writer(mut out: str, link: str, target: LlvmTarget, layout: 
     push_buf_dec(mut out, "rep", "%rep64")
     push_buf_copy_cstr(mut out, "rr", CRASH_REP_R)
     out.push("  br label %pr_next\npr_next:\n  %pi1 = add i64 %pi, 1\n  br label %pr_loop\npr_end:\n")
-    push_buf_flush(mut out, "end", errno_fn)
+    push_buf_flush(mut out, "end", errno_fn, target)
     if !is_darwin {
         push_ir_lines(mut out, [
             "  %ma_end = load i64, ptr %map_addr, align 8\n  %ml_end = load i64, ptr %map_len, align 8",

@@ -325,6 +325,7 @@ priv const WAKE_KIND_MOCK: u32 = 0u32;
 priv const WAKE_KIND_EVENTFD: u32 = 1u32;
 priv const WAKE_KIND_KQUEUE: u32 = 2u32;
 priv const WAKE_KIND_WINSOCK: u32 = 3u32;
+priv const WAKE_KIND_PIPE: u32 = 4u32;
 
 /// `Kevent64.ident` for the internal Darwin `EVFILT_USER` wake knote (`EVFILT_USER` has its own
 /// ident namespace separate from `EVFILT_READ` / `EVFILT_WRITE` descriptors).
@@ -408,8 +409,11 @@ priv fn std.rt.wake_cell_kind(cell: u64) -> u32 {
 priv fn wake_cell_kind(cell: u64) -> u32 { std.rt.wake_cell_kind(cell) }
 
 priv fn wake_owns_fd(cell: u64, fd: i32) -> bool {
-    cell != 0 && std.rt.wake_cell_kind(cell) == WAKE_KIND_EVENTFD
-        && std.rt.wake_cell_fd(cell) == fd
+    if cell == 0 { return false }
+    let kind = std.rt.wake_cell_kind(cell)
+    if kind == WAKE_KIND_EVENTFD && std.rt.wake_cell_fd(cell) == fd { return true }
+    kind == WAKE_KIND_PIPE && (std.rt.wake_cell_fd(cell) == fd
+        || std.rt.wake_cell_win_write_sock(cell).to_i32() == fd)
 }
 
 /// Clears a pending or retryable wake with `SeqCst` ordering (the poller half of the Dekker fence paired
@@ -531,10 +535,24 @@ priv fn wake_close_barrier(cell: u64) { std.rt.wake_close_barrier(cell) }
 namespace std.rt;
 
 /// Uncounted POSIX `close(2)` reusing [[TermExitSigSys]] for [[wake_close_and_release]].
+@target(os: "solace")
+priv shareable extern service SolaceWakeCloseSys {
+    fn close(fd: i32) -> i32 = "close";
+}
+
+@inline
+pub fn std.rt.solace_close_wake_fd(fd: i32) {
+    if std.os.target() is .Solace && fd >= 0 {
+        let _ = provide { SolaceWakeCloseSys } { SolaceWakeCloseSys.close(fd) }
+    }
+}
+
 @inline
 priv fn wake_close_posix_fd(fd: i32) {
     if std.os.target() is .Linux | .MacOs {
         if fd >= 0 { let _ = provide { TermExitSigSys } { TermExitSigSys.close(fd) } }
+    } else if std.os.target() is .Solace {
+        std.rt.solace_close_wake_fd(fd)
     }
 }
 
@@ -561,6 +579,14 @@ priv fn std.rt.wake_close_and_release(cell: u64, mode: std.rt.WakeCloseMode) {
                 std.rt.win_wsa_close_socket(std.rt.wake_cell_win_read_sock(cell))
             }
             std.rt.win_wsa_close_socket(std.rt.wake_cell_win_write_sock(cell))
+        }
+    } else if std.os.target() is .Solace {
+        if kind == WAKE_KIND_PIPE {
+            if !(mode is .SkipReadHandle) {
+                std.rt.solace_close_wake_fd(std.rt.wake_cell_fd(cell))
+            }
+            let wr = std.rt.wake_cell_win_write_sock(cell);
+            if wr != WAKE_NO_SOCK { std.rt.solace_close_wake_fd(wr.to_i32()) }
         }
     }
     std.rt.wake_cell_dec(cell)
@@ -711,6 +737,11 @@ priv fn wake_attach(mut p: std.sys.Poller, token: std.sys.Token) -> u64 fails { 
         let c: u64 = wake_cell_new_win(rd, wr, token.raw);
         win_poll_attach_wake_slot(mut p, rd, token);
         c
+    } else if std.os.target() is .Solace {
+        let (rd, wr): (i32, i32) = solace_wake_pair()?;
+        let c: u64 = wake_cell_new(WAKE_KIND_PIPE, rd, token.raw);
+        std.rt.atomic_store_at<u64>(c + WAKE_OFF_WIN_WRITE, wr.to_u64(), std.sync.Ordering.Relaxed);
+        c
     } else {
         fail std.sys.io_of(std.os.ENOSYS, "")
     };
@@ -834,6 +865,9 @@ priv fn std.rt.wake_trigger(cell: u64, kind: u32) -> bool {
         let rd = std.rt.wake_cell_win_read_sock(cell)
         return std.rt.win_waker_trigger(wr, .Some(rd))
     }
+    if kind == WAKE_KIND_PIPE && std.os.target() is .Solace {
+        return std.sys.solace_trigger_wake(std.rt.wake_cell_win_write_sock(cell).to_i32())
+    }
     false
 }
 
@@ -927,7 +961,7 @@ pub layer std.sys.Poll.Live: std.sys.Poll {
             std.Option.Some { value: ns } => ns != 0u64,
             std.Option.None {} => true,
         };
-        provide { std.os.EpollSys, std.os.KqueueSys } {
+        provide { std.os.EpollSys, std.os.KqueueSys, std.os.Libc } {
             if blocks {
                 let tok = std.rt.enter_blocking(.Syscall);
                 defer std.rt.exit_blocking(tok);

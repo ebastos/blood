@@ -38,6 +38,14 @@ test "crash_target_layout matches exact POSIX stack_t, sigaction, and ucontext_t
     assert lx.map_anon == 32 && la.map_anon == 32 && ma.map_anon == 4096 && mx.map_anon == 4096
     assert lx.ss_disable == 2 && la.ss_disable == 2 && ma.ss_disable == 4 && mx.ss_disable == 4
 
+    let so = crash_target_layout(LlvmTarget.X86_64Solace)
+    assert so.sigbus == 30 && so.sigtrap == 22 && so.sig_unblock == 2 && so.sa_size == 32
+    assert so.sa_handler_off == 0 && so.sa_flags_off == 16 && so.sa_flags == 100
+    assert so.st_size_off == 8 && so.st_flags_off == 16 && so.si_addr_off == 24 && so.mc_ptr_off is Option.None
+    assert so.fp_off == 88 && so.sp_off == 160 && so.pc_off == 168 && so.lr_off is Option.None && so.ret_sub == 1
+    assert so.map_anon == 8 && so.ss_disable == 2
+    assert lx.sigtrap == 5 && ma.sigtrap == 5 && mx.sigtrap == 5 && la.sigtrap == 5
+
     let an = crash_target_layout(LlvmTarget.Aarch64Android)
     assert an.sigbus == 7 && an.sig_unblock == 1 && an.sa_size == 32 && an.sa_handler_off == 8 && an.sa_flags_off == 0 && an.sa_flags == -2013265916
     assert an.st_flags_off == 8 && an.st_size_off == 16 && an.si_addr_off == 16 && an.mc_ptr_off is Option.None
@@ -47,7 +55,7 @@ test "crash_target_layout matches exact POSIX stack_t, sigaction, and ucontext_t
 }
 
 priv fn crash_layouts_eq(a: CrashTargetLayout, b: CrashTargetLayout) -> bool {
-    a.sigbus == b.sigbus && a.sig_unblock == b.sig_unblock && a.sa_size == b.sa_size
+    a.sigbus == b.sigbus && a.sigtrap == b.sigtrap && a.sig_unblock == b.sig_unblock && a.sa_size == b.sa_size
         && a.sa_handler_off == b.sa_handler_off && a.sa_flags_off == b.sa_flags_off && a.sa_flags == b.sa_flags
         && a.st_size_off == b.st_size_off && a.st_flags_off == b.st_flags_off
         && a.si_addr_off == b.si_addr_off && a.mc_ptr_off == b.mc_ptr_off
@@ -57,7 +65,7 @@ priv fn crash_layouts_eq(a: CrashTargetLayout, b: CrashTargetLayout) -> bool {
 }
 
 test "posix_crash_target_layout covers all 18 targets exhaustively with valid POSIX bounds" {
-    assert TARGET_PROFILES.len == 18u64
+    assert TARGET_PROFILES.len == 19u64
     let apple_ref = crash_target_layout(LlvmTarget.Aarch64MacOs)
     let posix_count: u64 = 0u64
     let apple_count: u64 = 0u64
@@ -85,7 +93,7 @@ test "posix_crash_target_layout covers all 18 targets exhaustively with valid PO
             posix_count += 1u64
         }
     }
-    assert posix_count == 14u64 && apple_count == 10u64 && non_posix_count == 4u64
+    assert posix_count == 15u64 && apple_count == 10u64 && non_posix_count == 4u64
 }
 
 test "unit_rt_ir emits async-signal-safe crash unwinder for Linux and macOS and omits ctors in library mode" {
@@ -162,6 +170,32 @@ test "unit_rt_ir emits async-signal-safe crash unwinder for Linux and macOS and 
     assert !lib_ir.contains("@llvm.global_ctors")
     let lib_init = extract_ir_fn(lib_ir, "define hidden void @__blood_rt_init()")
     assert !lib_init.contains("@sigaction(")
+}
+
+test "Solace crash unwinder emits Haiku sigaction layout, SIGTRAP 22, and Haiku EINTR/F_GETFD constants" {
+    let so_ir = unit_rt_ir(RtInput { target: "x86_64-unknown-solace", arena_capacity_bytes: 65536, unchecked_bounds: false })?
+    assert so_ir.contains("call i64 @mmap(i64 0, i64 65536, i32 3, i32 10, i32 -1, i64 0)")
+    assert so_ir.contains("call i32 @sigaction(i32 11, ptr %sa, ptr null)")
+    assert so_ir.contains("call i32 @sigaction(i32 30, ptr %sa, ptr null)")
+    assert so_ir.contains("call i32 @sigaction(i32 4, ptr %sa, ptr null)")
+    assert so_ir.contains("call i32 @sigaction(i32 8, ptr %sa, ptr null)")
+    assert so_ir.contains("call i32 @sigaction(i32 22, ptr %sa, ptr null)")
+    assert so_ir.contains("call i32 @sigaction(i32 6, ptr %sa, ptr null)")
+    assert !so_ir.contains("call i32 @sigaction(i32 5, ptr %sa, ptr null)")
+    let so_init = extract_ir_fn(so_ir, "define hidden void @__blood_rt_init()")
+    assert so_init.contains("%sa = alloca [32 x i8], align 8")
+    assert so_init.contains("store i32 100, ptr %sa_fl, align 4")
+    let so_reserve = extract_ir_fn(so_ir, "define private void @__blood_reserve_stdio_fds()")
+    assert so_reserve.contains("%fl = call i32 (i32, i32, ...) @fcntl(i32 %fd, i32 2)")
+    assert !so_init.contains("@getauxval")
+    assert so_ir.contains("call ptr @_errnop()")
+    let so_writer = extract_ir_fn(so_ir, "define private void @__blood_unwind_write_body(")
+    assert so_writer.contains("icmp eq i32 %fev_hdr, -2147483638")
+    assert so_ir.contains("getelementptr inbounds i8, ptr %uc, i64 88") || so_ir.contains("getelementptr inbounds i8, ptr %uc, i64 88")
+    assert so_ir.contains("getelementptr inbounds i8, ptr %uc, i64 160")
+    assert so_ir.contains("getelementptr inbounds i8, ptr %uc, i64 168")
+    let so_handler = extract_ir_fn(so_ir, "define hidden void @__blood_crash_handler(")
+    assert so_handler.contains("call i32 @sigprocmask(i32 2, ptr %sigset, ptr null)")
 }
 
 test "WebAssembly crash stubs omit host secure-execution probes" {

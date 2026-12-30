@@ -12,6 +12,7 @@ test "blood_rt_thread_entry hooks are registered, sorted, and emit hidden bare P
     for (target, sym) in [
         (LlvmTarget.X86_64Linux, "blood_rt_thread_entry"),
         (LlvmTarget.Aarch64Linux, "blood_rt_thread_entry"),
+        (LlvmTarget.X86_64Solace, "blood_rt_thread_entry"),
         (LlvmTarget.Aarch64MacOs, "blood_rt_thread_entry"),
         (LlvmTarget.X86_64Windows, "blood_rt_thread_entry_win"),
         (LlvmTarget.Aarch64Windows, "blood_rt_thread_entry_win"),
@@ -32,6 +33,7 @@ test "blood_rt_thread_entry hooks are registered, sorted, and emit hidden bare P
     m.functions = [BirFunctionEntry { def: 0, function: fw.clone() }]
     for (target, sym) in [
         (LlvmTarget.X86_64Linux, "blood_rt_thread_entry"),
+        (LlvmTarget.X86_64Solace, "blood_rt_thread_entry"),
         (LlvmTarget.Aarch64MacOs, "blood_rt_thread_entry"),
         (LlvmTarget.X86_64Windows, "blood_rt_thread_entry_win"),
         (LlvmTarget.Aarch64Windows, "blood_rt_thread_entry_win"),

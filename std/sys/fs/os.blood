@@ -9,16 +9,16 @@ namespace std;
 /// needn't grow with them. `getdents64` (Linux) and `getdirentries` (Darwin) pack many directory
 /// entries into one call, each answering how many bytes of `buf` it filled.
 pub shareable extern service std.sys.FsSys {
-    @target(os = "linux", os = "macos", os = "wasm") fn mkdir(path: str, mode: u32) -> i32 fails { std.os.Errno } = "mkdir";
-    @target(os = "linux", os = "macos", os = "wasm") fn rmdir(path: str) -> i32 fails { std.os.Errno } = "rmdir";
-    @target(os = "linux", os = "macos", os = "wasm") fn readlink(path: str, mut buf: [u8]) -> i64 fails { std.os.Errno } = "readlink";
-    @target(os = "linux", os = "macos", os = "wasm") fn getpid() -> i32 = "getpid";
-    @target(os = "linux", os = "macos", os = "wasm") fn lstat(path: str, mut st: std.sys.CStat) -> i32 fails { std.os.Errno } = "lstat";
+    @target(os = "linux", os = "macos", os = "wasm", os = "solace") fn mkdir(path: str, mode: u32) -> i32 fails { std.os.Errno } = "mkdir";
+    @target(os = "linux", os = "macos", os = "wasm", os = "solace") fn rmdir(path: str) -> i32 fails { std.os.Errno } = "rmdir";
+    @target(os = "linux", os = "macos", os = "wasm", os = "solace") fn readlink(path: str, mut buf: [u8]) -> i64 fails { std.os.Errno } = "readlink";
+    @target(os = "linux", os = "macos", os = "wasm", os = "solace") fn getpid() -> i32 = "getpid";
+    @target(os = "linux", os = "macos", os = "wasm", os = "solace") fn lstat(path: str, mut st: std.sys.CStat) -> i32 fails { std.os.Errno } = "lstat";
     @target(os = "macos") fn getdirentries(fd: i32, mut buf: [u8], mut base: std.sys.DirSeek) -> i64 fails { std.os.Errno } = "__getdirentries64";
-    @target(os = "linux", os = "macos", os = "wasm") fn getcwd(mut buf: [u8]) -> u64 = "getcwd";
-    @target(os = "linux", os = "macos", os = "wasm") fn link(from: str, to: str) -> i32 fails { std.os.Errno } = "link";
-    @target(os = "linux", os = "macos", os = "wasm") fn ftruncate(fd: i32, len: i64) -> i32 fails { std.os.Errno } = "ftruncate";
-    @target(os = "linux", os = "macos", os = "wasm") fn fchmod(fd: i32, mode: u32) -> i32 fails { std.os.Errno } = "fchmod";
+    @target(os = "linux", os = "macos", os = "wasm", os = "solace") fn getcwd(mut buf: [u8]) -> u64 = "getcwd";
+    @target(os = "linux", os = "macos", os = "wasm", os = "solace") fn link(from: str, to: str) -> i32 fails { std.os.Errno } = "link";
+    @target(os = "linux", os = "macos", os = "wasm", os = "solace") fn ftruncate(fd: i32, len: i64) -> i32 fails { std.os.Errno } = "ftruncate";
+    @target(os = "linux", os = "macos", os = "wasm", os = "solace") fn fchmod(fd: i32, mode: u32) -> i32 fails { std.os.Errno } = "fchmod";
     /// Clones the file open as `src_fd` to the new path `dst`, under `dst_dirfd` (`AT_FDCWD` for
     /// a path): the clone shares the source's bytes copy-on-write and copies its mode. `dst` must
     /// not exist (`EEXIST`), and `src_fd` is left open. `0` on success.
@@ -49,21 +49,21 @@ priv shareable extern service std.os.ExchangeSys {
 pub const std.os.O_RDONLY: i32 = 0;
 pub const std.os.O_WRONLY: i32 = 1;
 pub const std.os.O_RDWR: i32 = 2;
-pub const std.os.O_NONBLOCK: i32 = if std.os.linux() { 2048 } else { 4 };
-pub const std.os.O_APPEND: i32 = if std.os.linux() { 1024 } else { 8 };
-pub const std.os.O_CREAT: i32 = if std.os.linux() { 64 } else { 512 };
-pub const std.os.O_TRUNC: i32 = if std.os.linux() { 512 } else { 1024 };
-pub const std.os.O_EXCL: i32 = if std.os.linux() { 128 } else { 2048 };
-pub const std.os.O_CLOEXEC: i32 = if std.os.linux() { 524288 } else { 16777216 };
+pub const std.os.O_NONBLOCK: i32 = if std.os.target() is .Solace { 128 } else if std.os.linux() { 2048 } else { 4 };
+pub const std.os.O_APPEND: i32 = if std.os.target() is .Solace { 2048 } else if std.os.linux() { 1024 } else { 8 };
+pub const std.os.O_CREAT: i32 = if std.os.target() is .Solace { 512 } else if std.os.linux() { 64 } else { 512 };
+pub const std.os.O_TRUNC: i32 = if std.os.target() is .Solace { 1024 } else if std.os.linux() { 512 } else { 1024 };
+pub const std.os.O_EXCL: i32 = if std.os.target() is .Solace { 256 } else if std.os.linux() { 128 } else { 2048 };
+pub const std.os.O_CLOEXEC: i32 = if std.os.target() is .Solace { 64 } else if std.os.linux() { 524288 } else { 16777216 };
 /// Darwin's `open` flag that takes `flock(LOCK_EX)` on the file as it opens it.
 pub const std.os.O_EXLOCK: i32 = 32;
 
 /// `fcntl` commands for reading and setting a descriptor's flags, the `FD_CLOEXEC` flag
 /// `F_SETFD` sets on one, and one that flushes a file through the drive's own write cache.
-pub const std.os.F_SETFD: i32 = 2;
+pub const std.os.F_SETFD: i32 = if std.os.target() is .Solace { 4 } else { 2 };
 pub const std.os.FD_CLOEXEC: i32 = 1;
-pub const std.os.F_GETFL: i32 = 3;
-pub const std.os.F_SETFL: i32 = 4;
+pub const std.os.F_GETFL: i32 = if std.os.target() is .Solace { 8 } else { 3 };
+pub const std.os.F_SETFL: i32 = if std.os.target() is .Solace { 16 } else { 4 };
 pub const std.os.F_FULLFSYNC: i32 = 51;
 /// Darwin's `fcntl` command that orders a file's data blocks without the drive-cache flush
 /// `F_FULLFSYNC` does: the ordered half of `std.os.sync_as` there.
@@ -602,7 +602,7 @@ priv fn flock_u64_mut_slice_ptr(mut s: [u64]) -> u64 = @intrinsic("rt_slice_ptr"
 /// `F_OFD_GETLK`, `l_pid = 0`) over an 8-byte-aligned stack `struct flock` on Linux (`32`B)
 /// and Darwin (`24`B). Contention (`EACCES` or `EAGAIN`) always reports `EAGAIN`.
 priv fn posix_range_lock(raw: i32, start: u64, len: u64, kind: u8) needs { std.os.Libc } fails { std.os.Errno } {
-    if std.os.target() is .Windows | .Wasm {
+    if std.os.target() is .Windows | .Wasm | .Solace {
         fail std.os.Errno { code: std.os.ENOSYS }
     };
     if start > std.sys.MAX_FILE_LEN || len == 0u64 || len > std.sys.MAX_FILE_LEN - start {

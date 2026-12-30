@@ -1,0 +1,723 @@
+/// B2 PAL smoke test for the `solace-x64` target: exercises the service seams a
+/// Blood test subset needs on Solace (TLS across threads, `fails { Errno }`
+/// translation, file create/write/read/stat, directory listing via
+/// `getdents64`, clocks, args/env), printing one `ok <name>` line per section.
+///
+/// Run on `solace-build` (see README.md). Sections, selected by `argv[1]`
+/// (`all` runs everything):
+///   tls      — two pthreads through the shim's per-thread emutls blocks
+///   park     — four pthreads contend on one Park/Wake word, plus a timed wait
+///   threads  — `std.sys.Thread.spawn`/`join` with name, stack size, and return value
+///   errno    — `open("/nonexistent…")` fails `ENOENT` (translated status_t)
+///   fs       — create/write/lstat/list/unlink/rmdir under `/tmp`
+///   fs_read  — create/write/read back/unlink
+///   clock    — `std.rt.monotonic_ns`/`wall_ns` through the shim
+///   args     — argv reach the program
+///   env      — `PATH` is set
+///   spawn    — `posix_spawnp` + `waitpid`/`waitid` with file streams
+///   signal   — `signal`/`raise` and `sigaction` with the Haiku 32-byte struct
+///   poll     — libroot `poll(2)` with Haiku `POLLIN`/`POLLOUT` event bits
+///   trap     — deliberate Blood trap prints a trap message and exits 101
+namespace solace_pal
+
+extern service ShimSys {
+    /// Two pthreads through `solace_abi.c`'s per-thread emutls blocks; `0` on
+    /// success, else the failing check's code (10..14).
+    fn run_tls_threads() -> i32 = "solace_run_tls_threads";
+    /// Four pthreads contend on one Park/Wake word for 512 generations, then
+    /// exercise the timed-wait path; `0` on success, else a check code.
+    fn run_park_stress() -> i32 = "solace_run_park_stress";
+    /// Worker-thread result report from Blood's `solace_thread_body`.
+    fn report(id: i32, ok: i32) = "solace_thread_report";
+    /// Cooperative yield so the two test threads interleave.
+    fn yield_now() -> i32 = "solace_yield_now";
+    /// `raise(3)`: send `sig` to the calling thread.
+    fn raise(sig: i32) -> i32 = "raise";
+    /// `pal_hooks.c`: async-signal-safe counters bumped by the Blood handler.
+    fn sig_mark(signo: i32) = "solace_sig_mark";
+    fn sig_count() -> i32 = "solace_sig_count";
+    fn sig_last() -> i32 = "solace_sig_last";
+    /// `pipe(2)` into two raw descriptors.
+    fn make_pipe(mut fds: PipeFds) -> i32 = "pipe";
+}
+
+/// `int fds[2]`: read end, write end.
+@repr(C)
+priv struct PipeFds {
+    priv read: i32,
+    priv write: i32,
+}
+
+/// Address of the Blood signal handler (`solace_sig_handler` below) for
+/// `signal(2)`/`sigaction(2)`.
+extern service SigSym {
+    @c_symbol("solace_sig_handler")
+    fn handler() -> std.ffi.CFn<fn(i32)>;
+}
+
+/// Raw `sigaction(2)` taking the Haiku 32-byte `std.os.HaikuSigaction`
+/// (`handler@0, mask@8, flags@16, userdata@24`) straight to libroot.
+extern service SigActSys {
+    fn sigaction(sig: i32, act: Option<std.os.HaikuSigaction>, mut old: std.os.HaikuSigaction) -> i32 = "sigaction";
+}
+
+/// Async-signal-safe handler for the `signal` section: bumps the C counters in
+/// `pal_hooks.c` and touches no Blood runtime state.
+@c_fn("solace_sig_handler", signal_safe: true)
+@overflow(wrap)
+pub fn sig_handler(signo: i32) needs { ShimSys } {
+    ShimSys.sig_mark(signo)
+}
+
+/// Runs Blood runtime code on a shim-spawned pthread (`thread_trampoline` in
+/// `solace_abi.c`): allocates, interleaves with the other thread, and verifies
+/// this thread's own allocations stayed intact — the end-to-end check that the
+/// emutls thread-locals (arena base/watermark, allocator counters) are
+/// per-thread. Reports via [[ShimSys.report]]; answers `0` on failure.
+@c_fn("solace_thread_body")
+@cold
+pub fn thread_body(id: u64) -> u64 {
+    let tag: str = "t${id}"
+    let ok: bool = true
+    for round in 0u64..8u64 {
+        let s: str = tag.clone()
+        for _ in 0u64..64u64 {
+            s.push("x")
+        }
+        provide { ShimSys } {
+            let _ = ShimSys.yield_now()
+        }
+        if s.len != tag.len + 64u64 { ok = false }
+        if !std.text.starts_with(s, tag) { ok = false }
+    }
+    provide { ShimSys } {
+        ShimSys.report(id.to_i32(), if ok { 1i32 } else { 0i32 })
+    }
+    if ok { 1u64 } else { 0u64 }
+}
+
+namespace solace_pal
+
+priv fn write_line(s: str) needs { std.sys.Stdio } {
+    let line = s.clone()
+    line.push("\n")
+    let _ = try std.sys.Stdio.write_out(line)
+}
+
+priv fn fail_line(s: str) needs { std.sys.Stdio } {
+    let line = "FAIL ${s}".clone()
+    line.push("\n")
+    let _ = try std.sys.Stdio.write_out(line)
+}
+
+priv fn ok_line(name: str) needs { std.sys.Stdio } {
+    write_line("ok ${name}")
+}
+
+/// `open("/nonexistent/blood-pal")` must fail `ENOENT`: libroot writes the
+/// negative status_t `B_ENTRY_NOT_FOUND` (0x80006003) into `_errnop`, and the
+/// compiler's `__blood_solace_errno` runtime helper translates it before
+/// `fails { Errno }` hands the code out.
+priv fn test_errno() -> u8 needs { std.os.Libc, std.sys.Stdio } {
+    let code: i32 = try {
+        let fd = std.os.open("/nonexistent/blood-pal", std.os.O_RDONLY, 0u32)?;
+        std.os.close_quiet(move fd);
+        0i32
+    } catch {
+        std.os.Errno { code } => code,
+    }
+    if code != std.os.ENOENT {
+        fail_line("errno open=/nonexistent code=${code} want=${std.os.ENOENT}")
+        return 1u8
+    };
+    let st: std.sys.CStat = std.sys.zero_stat();
+    let lcode: i32 = std.os.lstat_code("/nonexistent/blood-pal", mut st)
+    if lcode != std.os.ENOENT {
+        fail_line("errno lstat code=${lcode} want=${std.os.ENOENT}")
+        return 1u8
+    };
+    ok_line("errno")
+    0u8
+}
+
+/// Create/write/lstat/unlink/rmdir under `/tmp` (Linux-tagged std constants
+/// translated to Haiku `O_*` by the shim), then list the directory through
+/// `std.os.getdents64` (the shim packs Linux dirent64 records from
+/// `_kern_read_dir`).
+priv fn test_fs() -> u8 needs { std.os.Libc, std.os.FdAtSys, std.sys.FsSys, std.sys.Stdio } {
+    let dir: str = "/tmp/blood-pal-dir"
+    let file: str = "/tmp/blood-pal-dir/f.txt"
+    let payload: [u8] = b"hello solace"
+
+    let mkdir_rc: i32 = try {
+        provide { std.sys.FsSys } { std.sys.FsSys.mkdir(dir, 448u32)? }
+        0i32
+    } catch {
+        std.os.Errno { code } => code,
+    }
+    if mkdir_rc != 0 && mkdir_rc != std.os.EEXIST {
+        fail_line("fs mkdir code=${mkdir_rc}")
+        return 1u8
+    };
+
+    let fd: std.os.Fd = try {
+        std.os.open(
+            file,
+            std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC,
+            420u32,
+        )?
+    } catch {
+        std.os.Errno { code } => {
+            fail_line("fs open code=${code}")
+            return 1u8
+        },
+    }
+    let wcode: i32 = try {
+        std.os.write_all(fd, payload)?
+        0i32
+    } catch {
+        std.os.Errno { code } => code,
+    }
+    std.os.close_quiet(move fd);
+    if wcode != 0 {
+        fail_line("fs write code=${wcode}")
+        return 1u8
+    };
+
+    let st: std.sys.CStat = std.sys.zero_stat();
+    let lcode: i32 = std.os.lstat_code(file, mut st)
+    if lcode != 0 {
+        fail_line("fs lstat code=${lcode}")
+        return 1u8
+    };
+    if std.sys.stat_size(st) != payload.len.to_i64() {
+        fail_line("fs stat_size=${std.sys.stat_size(st)} want=${payload.len}")
+        return 1u8
+    };
+    let mode: u16 = std.sys.stat_mode(st)
+    if (mode & 0xf000u16) != 0x8000u16 {
+        fail_line("fs stat_mode=0x${mode} want S_IFREG")
+        return 1u8
+    };
+
+    let buf: [u8; 4096] = [0u8; 4096]
+    let d: std.os.Fd = try {
+        std.os.open(dir, std.os.O_RDONLY, 0u32)?
+    } catch {
+        std.os.Errno { code } => {
+            fail_line("fs open dir code=${code}")
+            return 1u8
+        },
+    }
+    let n: i64 = try {
+        let raw: i32 = d.borrow().raw_fd()
+        provide { std.os.FdAtSys } { std.os.getdents64(raw, mut buf)? }
+    } catch {
+        std.os.Errno { code } => {
+            std.os.close_quiet(move d);
+            fail_line("fs getdents64 code=${code}")
+            return 1u8
+        },
+    }
+    std.os.close_quiet(move d);
+
+    let found_dot: bool = false
+    let found_file: bool = false
+    let at: u64 = 0u64
+    while at + 19u64 <= n.to_u64() {
+        let reclen: u64 = buf[at + 16u64].to_u64() | (buf[at + 17u64].to_u64() << 8u64)
+        if reclen == 0u64 || at + reclen > n.to_u64() { break }
+        let nlen: u64 = 0u64
+        while nlen < reclen - 19u64 && buf[at + 19u64 + nlen] != 0u8 {
+            nlen += 1u64
+        }
+        if nlen == 1u64 && buf[at + 19u64] == '.' {
+            found_dot = true
+        } else if nlen == 5u64 && buf[at + 19u64] == 'f' && buf[at + 20u64] == '.'
+            && buf[at + 21u64] == 't' && buf[at + 22u64] == 'x'
+            && buf[at + 23u64] == 't' {
+            found_file = true
+        };
+        at += reclen
+    }
+    if !found_dot {
+        fail_line("fs getdents64 missing . (n=${n})")
+        return 1u8
+    };
+    if !found_file {
+        fail_line("fs getdents64 missing f.txt (n=${n})")
+        return 1u8
+    };
+
+    std.os.unlink_quiet(file)
+    let rm: i32 = try {
+        provide { std.sys.FsSys } { std.sys.FsSys.rmdir(dir)? }
+        0i32
+    } catch {
+        std.os.Errno { code } => code,
+    }
+    if rm != 0 {
+        fail_line("fs rmdir code=${rm}")
+        return 1u8
+    };
+    ok_line("fs")
+    0u8
+}
+
+/// Create, write, read back and unlink a file: the read path and the create
+/// path fail apart from [[test_fs]].
+priv fn test_fs_read() -> u8 needs { std.os.Libc, std.sys.Stdio } {
+    let file: str = "/tmp/blood-pal-read.txt"
+    let payload: [u8] = b"read me"
+    let fd: std.os.Fd = try {
+        std.os.open(file, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 420u32)?
+    } catch {
+        std.os.Errno { code } => {
+            fail_line("fs_read open code=${code}")
+            return 1u8
+        },
+    }
+    let wcode: i32 = try {
+        std.os.write_all(fd, payload)?
+        0i32
+    } catch {
+        std.os.Errno { code } => code,
+    }
+    std.os.close_quiet(move fd);
+    if wcode != 0 {
+        fail_line("fs_read write code=${wcode}")
+        return 1u8
+    };
+
+    let rfd: std.os.Fd = try {
+        std.os.open(file, std.os.O_RDONLY, 0u32)?
+    } catch {
+        std.os.Errno { code } => {
+            fail_line("fs_read reopen code=${code}")
+            return 1u8
+        },
+    }
+    let back: [u8; 32] = [0u8; 32]
+    let n: u64 = try {
+        let got: u64 = std.os.read(rfd, mut back)?
+        std.os.close_quiet(move rfd);
+        got
+    } catch {
+        std.os.Errno { code } => {
+            std.os.close_quiet(move rfd);
+            fail_line("fs_read read code=${code}")
+            return 1u8
+        },
+    }
+    if n != payload.len {
+        fail_line("fs_read len=${n} want=${payload.len}")
+        return 1u8
+    };
+    for i in 0u64..payload.len {
+        if back[i] != payload[i] {
+            fail_line("fs_read byte ${i}")
+            return 1u8
+        }
+    }
+    std.os.unlink_quiet(file)
+    ok_line("fs_read")
+    0u8
+}
+
+priv fn test_clock() -> u8 needs { std.sys.Clock, std.sys.Stdio } {
+    let t: std.time.Timer = std.time.Timer.start()
+    let last: u64 = t.elapsed_ns()
+    for _ in 0u64..64u64 {
+        let now: u64 = t.elapsed_ns()
+        if now < last {
+            fail_line("clock monotonic went backwards: ${last} -> ${now}")
+            return 1u8
+        };
+        last = now
+    }
+    let w: i64 = std.time.wall_ns()
+    if w < 1_000_000_000_000_000_000i64 {
+        fail_line("clock wall=${w}")
+        return 1u8
+    };
+    ok_line("clock elapsed=${last} wall=${w}")
+    0u8
+}
+
+priv fn test_tls() -> u8 needs { ShimSys, std.sys.Stdio } {
+    for round in 0u64..4u64 {
+        let rc: i32 = provide { ShimSys } { ShimSys.run_tls_threads() }
+        if rc != 0 {
+            fail_line("tls round=${round} rc=${rc}")
+            return 1u8
+        }
+    }
+    ok_line("tls")
+    0u8
+}
+
+priv fn test_park() -> u8 needs { ShimSys, std.sys.Stdio } {
+    let rc: i32 = provide { ShimSys } { ShimSys.run_park_stress() }
+    if rc != 0 {
+        fail_line("park stress rc=${rc}")
+        return 1u8
+    };
+    ok_line("park workers=4 rounds=512 timed_wait=ok")
+    0u8
+}
+
+/// Dedicated `std.sys.Thread` handles through the Solace `pthread_create`/`pthread_join`
+/// arm: named/stacked thread, return-value round trip, and per-thread allocator/TLS work.
+priv fn test_threads() -> u8 needs { std.sys.Threads, std.sys.Stdio } {
+    let opts: std.sys.Thread.Options = std.sys.Thread.Options {
+        name: .Some("solace-worker"),
+        stack_bytes: .Some(262144u64),
+    }
+    let handle = match std.sys.Thread.spawn(41u64, opts, { move x =>
+        let tag: str = "thread-${x}"
+        let buf: str = tag.clone()
+        for _ in 0u64..64u64 { buf.push("y") }
+        x + buf.len
+    }) {
+        .Ok(h) => h,
+        .Err(err) => {
+            fail_line("threads spawn failed kind=${err.error.kind.message()}")
+            return 1u8
+        },
+    }
+    let got: u64 = std.sys.Thread.join(move handle)
+    let want: u64 = 41u64 + "thread-41".len + 64u64
+    if got != want {
+        fail_line("threads join=${got} want=${want}")
+        return 1u8
+    };
+    let second = match std.sys.Thread.spawn(7u64, { move x => x * 6u64 }) {
+        .Ok(h) => h,
+        .Err(err) => {
+            fail_line("threads second spawn kind=${err.error.kind.message()}")
+            return 1u8
+        },
+    }
+    if std.sys.Thread.join(move second) != 42u64 {
+        fail_line("threads second join")
+        return 1u8
+    };
+    ok_line("threads name=set stack=262144")
+    0u8
+}
+
+priv fn test_env() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let path: str = try {
+        std.os.env("PATH")?
+    } catch {
+        std.NotFound => {
+            fail_line("env PATH missing")
+            return 1u8
+        },
+    }
+    if path.len == 0u64 {
+        fail_line("env PATH empty")
+        return 1u8
+    };
+    ok_line("env PATH.len=${path.len}")
+    0u8
+}
+
+/// Spawn `/bin/sh -c "echo spawned-ok; exit 3"` through `std.sys.Process`
+/// (`posix_spawnp` + `waitpid`/`waitid` + `posix_spawn_file_actions_*`), with
+/// stdout/stderr redirected to files, then a `Stream.Capture` child through
+/// `Poll.Live`'s poll(2)+pipe backend, verifying exit codes and captured bytes.
+priv fn test_spawn() -> u8 needs { std.os.Libc, std.sys.Process, std.sys.Stdio } {
+    let out_path: str = "/tmp/blood-pal-spawn-out.txt"
+    let err_path: str = "/tmp/blood-pal-spawn-err.txt"
+    std.os.unlink_quiet(out_path)
+    std.os.unlink_quiet(err_path)
+    let cmd = std.sys.command("/bin/sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "echo spawned-ok; exit 3")
+    cmd.stdout = std.sys.Stream.File { path: out_path.clone(), append: false }
+    cmd.stderr = std.sys.Stream.File { path: err_path.clone(), append: false }
+    let status: std.sys.Exit = try {
+        let res = std.sys.Process.run_status(cmd)?
+        res.status
+    } catch {
+        std.sys.IoError { kind, path } => {
+            fail_line("spawn run_status failed kind=${kind.message()} path=${path}")
+            return 1u8
+        },
+    }
+    let got_code: i32 = match status {
+        std.sys.Exit.Code { code } => code.to_i32(),
+        std.sys.Exit.Signal { number } => 0 - number.to_i32(),
+        std.sys.Exit.Unknown => -1000,
+    }
+    if got_code != 3 {
+        fail_line("spawn exit=${got_code} want=3")
+        return 1u8
+    };
+    let fd: std.os.Fd = try {
+        std.os.open(out_path, std.os.O_RDONLY, 0u32)?
+    } catch {
+        std.os.Errno { code } => {
+            fail_line("spawn open out code=${code}")
+            return 1u8
+        },
+    }
+    let buf: [u8; 64] = [0u8; 64]
+    let n: u64 = try {
+        let got: u64 = std.os.read(fd, mut buf)?
+        std.os.close_quiet(move fd);
+        got
+    } catch {
+        std.os.Errno { code } => {
+            std.os.close_quiet(move fd);
+            fail_line("spawn read out code=${code}")
+            return 1u8
+        },
+    }
+    std.os.unlink_quiet(out_path)
+    std.os.unlink_quiet(err_path)
+    let want: str = "spawned-ok\n"
+    if n != want.len {
+        fail_line("spawn out len=${n} want=${want.len}")
+        return 1u8
+    };
+    for i in 0u64..want.len {
+        if buf[i] != want.byte(i) {
+            fail_line("spawn out byte ${i}")
+            return 1u8
+        }
+    }
+    // Stream.Capture drives std.sys.Process through Poll.Live's poll(2)+pipe backend.
+    let cap_cmd = std.sys.command("/bin/sh")
+    std.sys.arg(mut cap_cmd, "-c")
+    std.sys.arg(mut cap_cmd, "printf captured-ok")
+    let cap_status: std.sys.Exit = try {
+        let res = std.sys.Process.run_status(cap_cmd)?
+        let out: str = res.stdout
+        if out != "captured-ok" {
+            fail_line("spawn capture stdout=${out}")
+            return 1u8
+        };
+        res.status
+    } catch {
+        std.sys.IoError { kind, path } => {
+            fail_line("spawn capture failed kind=${kind.message()} path=${path}")
+            return 1u8
+        },
+    }
+    let cap_code: i32 = match cap_status {
+        std.sys.Exit.Code { code } => code.to_i32(),
+        std.sys.Exit.Signal { number } => 0 - number.to_i32(),
+        std.sys.Exit.Unknown => -1000,
+    }
+    if cap_code != 0 {
+        fail_line("spawn capture exit=${cap_code} want=0")
+        return 1u8
+    };
+    ok_line("spawn")
+    0u8
+}
+
+/// Install the Blood handler with `signal(2)` for `SIGUSR1`, raise it, and
+/// again with `sigaction(2)` and the Haiku 32-byte `HaikuSigaction` for
+/// `SIGUSR2`; both deliveries must reach the handler and restore `SIG_DFL`.
+priv fn test_signal() -> u8 needs { ShimSys, SigSym, SigActSys, std.sys.ProcSys, std.sys.Stdio } {
+    let handler: u64 = std.ffi.CFn.raw(provide { SigSym } { SigSym.handler() })
+    let sigusr1: i32 = std.os.SIGUSR1
+    let sigusr2: i32 = std.os.SIGUSR2
+    let prev: u64 = provide { std.sys.ProcSys } { std.sys.ProcSys.signal(sigusr1, handler) }
+    if prev == 0xFFFF_FFFF_FFFF_FFFFu64 {
+        fail_line("signal install failed")
+        return 1u8
+    };
+    let rc1: i32 = provide { ShimSys } { ShimSys.raise(sigusr1) }
+    let count1: i32 = provide { ShimSys } { ShimSys.sig_count() }
+    let last1: i32 = provide { ShimSys } { ShimSys.sig_last() }
+    let _ = provide { std.sys.ProcSys } { std.sys.ProcSys.signal(sigusr1, std.os.SIG_DFL) }
+    if rc1 != 0 || count1 != 1 || last1 != sigusr1 {
+        fail_line("signal raise rc=${rc1} count=${count1} last=${last1} want=${sigusr1}")
+        return 1u8
+    };
+
+    let act: std.os.HaikuSigaction = std.os.HaikuSigaction {
+        handler,
+        mask: 0u64,
+        flags: 0i32,
+        pad: 0i32,
+        userdata: 0u64,
+    }
+    let old: std.os.HaikuSigaction = std.os.HaikuSigaction { handler: 0u64, mask: 0u64, flags: 0i32, pad: 0i32, userdata: 0u64 }
+    let arc: i32 = provide { SigActSys } { SigActSys.sigaction(sigusr2, Option.Some { value: act }, mut old) }
+    if arc != 0 {
+        fail_line("sigaction install rc=${arc}")
+        return 1u8
+    };
+    let rc2: i32 = provide { ShimSys } { ShimSys.raise(sigusr2) }
+    let count2: i32 = provide { ShimSys } { ShimSys.sig_count() }
+    let last2: i32 = provide { ShimSys } { ShimSys.sig_last() }
+    let dfl: std.os.HaikuSigaction = std.os.HaikuSigaction { handler: 0u64, mask: 0u64, flags: 0i32, pad: 0i32, userdata: 0u64 }
+    let dummy: std.os.HaikuSigaction = dfl
+    let _ = provide { SigActSys } { SigActSys.sigaction(sigusr2, Option.Some { value: dfl }, mut dummy) }
+    if rc2 != 0 || count2 != 2 || last2 != sigusr2 {
+        fail_line("sigaction raise rc=${rc2} count=${count2} last=${last2} want=${sigusr2}")
+        return 1u8
+    };
+    ok_line("signal")
+    0u8
+}
+
+/// libroot `poll(2)` on a pipe with the Haiku event bits: an empty pipe times
+/// out (0 ready), a byte written to the write end makes the read end
+/// `POLLIN`-ready, and the write end reports `POLLOUT`.
+priv fn test_poll() -> u8 needs { ShimSys, std.os.Libc, std.sys.Stdio } {
+    let fds: PipeFds = PipeFds { read: -1, write: -1 }
+    let prc: i32 = provide { ShimSys } { ShimSys.make_pipe(mut fds) }
+    if prc != 0 || fds.read < 0 || fds.write < 0 {
+        fail_line("poll pipe rc=${prc}")
+        return 1u8
+    };
+    let empty: std.os.PollBatch = std.os.poll_batch(fds.read, std.os.POLLIN)
+    let n0: i32 = try {
+        provide { std.os.Libc } { std.os.Libc.poll(mut empty, std.ffi.CNfds.from_u64(1), 0)? }
+    } catch {
+        std.os.Errno { code } => {
+            fail_line("poll empty code=${code}")
+            std.os.close_quiet(std.os.from_raw(fds.read))
+            std.os.close_quiet(std.os.from_raw(fds.write))
+            return 1u8
+        },
+    }
+    if n0 != 0 {
+        fail_line("poll empty ready=${n0}")
+        std.os.close_quiet(std.os.from_raw(fds.read))
+        std.os.close_quiet(std.os.from_raw(fds.write))
+        return 1u8
+    };
+    let wr: std.os.PollBatch = std.os.poll_batch(fds.write, std.os.POLLOUT)
+    let nw: i32 = try {
+        provide { std.os.Libc } { std.os.Libc.poll(mut wr, std.ffi.CNfds.from_u64(1), 0)? }
+    } catch {
+        std.os.Errno { code } => {
+            fail_line("poll write code=${code}")
+            std.os.close_quiet(std.os.from_raw(fds.read))
+            std.os.close_quiet(std.os.from_raw(fds.write))
+            return 1u8
+        },
+    }
+    if nw != 1 {
+        fail_line("poll write ready=${nw}")
+        std.os.close_quiet(std.os.from_raw(fds.read))
+        std.os.close_quiet(std.os.from_raw(fds.write))
+        return 1u8
+    };
+    let wfd: std.os.Fd = std.os.from_raw(fds.write)
+    let byte: [u8; 1] = [42u8]
+    let wrote: i64 = try {
+        std.os.write_all(wfd, byte)?;
+        1i64
+    } catch {
+        std.os.Errno { code } => {
+            fail_line("poll write byte code=${code}")
+            std.os.close_quiet(move wfd)
+            std.os.close_quiet(std.os.from_raw(fds.read))
+            return 1u8
+        },
+    }
+    if wrote != 1i64 {
+        fail_line("poll write byte wrote=${wrote}")
+        std.os.close_quiet(move wfd)
+        std.os.close_quiet(std.os.from_raw(fds.read))
+        return 1u8
+    };
+    let ready: std.os.PollBatch = std.os.poll_batch(fds.read, std.os.POLLIN)
+    let nr: i32 = try {
+        provide { std.os.Libc } { std.os.Libc.poll(mut ready, std.ffi.CNfds.from_u64(1), 1000)? }
+    } catch {
+        std.os.Errno { code } => {
+            fail_line("poll read code=${code}")
+            std.os.close_quiet(move wfd)
+            std.os.close_quiet(std.os.from_raw(fds.read))
+            return 1u8
+        },
+    }
+    let revents: i16 = ready.items[0].revents
+    std.os.close_quiet(move wfd)
+    std.os.close_quiet(std.os.from_raw(fds.read))
+    if nr != 1 || (revents & std.os.POLLIN) == 0 {
+        fail_line("poll read ready=${nr} revents=${revents} want POLLIN=${std.os.POLLIN}")
+        return 1u8
+    };
+    ok_line("poll revents=${revents}")
+    0u8
+}
+
+/// Deliberate Blood trap: an out-of-bounds slice index traps through the
+/// runtime's trap handler (prints `blood trap: bounds_check ...` on stderr and
+/// exits 101). Never returns normally.
+priv fn test_trap() -> u8 needs { std.sys.Stdio } {
+    let arr: [u8; 4] = [1u8, 2u8, 3u8, 4u8]
+    let idx: u64 = 99u64
+    let v: u8 = arr[idx]
+    write_line("FAIL trap returned value=${v}")
+    1u8
+}
+
+pub fn main() -> u8 {
+    let args: Vec<str> = provide { std.sys.SystemEnv } { std.os.args() }
+    let section: str = if args.len() > 0u64 { args[0].clone() } else { "all".clone() }
+    let run: str = section
+    let rc: u8 = 0u8
+    if run == "all" || run == "tls" {
+        rc |= provide { ShimSys, std.sys.SystemStdio } { test_tls() }
+    };
+    if run == "all" || run == "park" {
+        rc |= provide { ShimSys, std.sys.SystemStdio } { test_park() }
+    };
+    if run == "all" || run == "threads" {
+        rc |= provide { std.sys.Threads.Live, std.sys.SystemStdio } { test_threads() }
+    };
+    if run == "all" || run == "errno" {
+        rc |= provide { std.os.Libc, std.sys.SystemStdio } { test_errno() }
+    };
+    if run == "all" || run == "fs" {
+        rc |= provide { std.os.Libc, std.os.FdAtSys, std.sys.FsSys, std.sys.SystemStdio } { test_fs() }
+    };
+    if run == "all" || run == "fs_read" {
+        rc |= provide { std.os.Libc, std.sys.SystemStdio } { test_fs_read() }
+    };
+    if run == "all" || run == "clock" {
+        rc |= provide { std.sys.Clock.Live, std.sys.SystemStdio } { test_clock() }
+    };
+    if run == "all" || run == "args" {
+        if args.len() >= 1u64 {
+            provide { std.sys.SystemStdio } { ok_line("args count=${args.len()} first=${args[0]}") }
+        } else if run == "all" {
+            provide { std.sys.SystemStdio } { ok_line("args count=0") }
+        } else {
+            provide { std.sys.SystemStdio } { fail_line("args count=0") }
+            rc |= 1u8
+        }
+    };
+    if run == "all" || run == "env" {
+        rc |= provide { std.sys.SystemEnv, std.sys.SystemStdio } { test_env() }
+    };
+    if run == "all" || run == "spawn" {
+        rc |= provide { std.os.Libc, std.sys.SystemProcess, std.sys.SystemStdio } { test_spawn() }
+    };
+    if run == "all" || run == "signal" {
+        rc |= provide { ShimSys, SigSym, SigActSys, std.sys.SystemProcess, std.sys.ProcSys, std.sys.SystemStdio } { test_signal() }
+    };
+    if run == "all" || run == "poll" {
+        rc |= provide { ShimSys, std.os.Libc, std.sys.SystemStdio } { test_poll() }
+    };
+    if run == "trap" {
+        rc |= provide { std.sys.SystemStdio } { test_trap() }
+    };
+    if rc == 0u8 {
+        provide { std.sys.SystemStdio } { write_line("ok all") }
+    } else {
+        provide { std.sys.SystemStdio } { fail_line("sections failed rc=${rc}") }
+    };
+    rc
+}

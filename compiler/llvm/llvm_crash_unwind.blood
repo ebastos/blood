@@ -12,7 +12,7 @@ namespace compiler;
 
 /// Per-target POSIX signal numbers, `stack_t`/`sigaction` ABI, and `ucontext_t` register offsets.
 pub struct CrashTargetLayout {
-    sigbus: i32, sig_unblock: i32, sa_size: u64, pub sa_handler_off: u64, sa_flags_off: u64, sa_flags: i32,
+    sigbus: i32, sigtrap: i32, sig_unblock: i32, sa_size: u64, pub sa_handler_off: u64, sa_flags_off: u64, sa_flags: i32,
     st_size_off: u64, st_flags_off: u64, si_addr_off: u64, mc_ptr_off: Option<u64>,
     fp_off: u64, sp_off: u64, pc_off: u64, lr_off: Option<u64>, ret_sub: u64, map_anon: i32,
     ss_disable: i32,
@@ -26,6 +26,8 @@ pub const CRASH_MAX_WALK: u64 = 1024
 pub const LINUX_SA_FLAGS: i32 = -2013265916
 /// Darwin `SA_ONSTACK (0x1) | SA_SIGINFO (0x40) | SA_RESETHAND (0x4)`.
 pub const DARWIN_SA_FLAGS: i32 = 69
+/// Solace (Haiku) `SA_ONSTACK (0x20) | SA_SIGINFO (0x40) | SA_RESETHAND (0x04)`.
+pub const SOLACE_SA_FLAGS: i32 = 100
 
 /// Exhaustive POSIX signal frame and `sigaction`/`stack_t` layout for `target`, or `.None` for
 /// non-POSIX targets (Windows, WebAssembly). Every [[LlvmTarget]] variant is matched explicitly so
@@ -44,32 +46,45 @@ priv fn posix_crash_target_layout(target: LlvmTarget) -> Option<CrashTargetLayou
         | LlvmTarget.Aarch64XrosSimulator
         | LlvmTarget.Aarch64Watchos
         | LlvmTarget.Aarch64WatchosSimulator => .Some(CrashTargetLayout {
-            sigbus: 10, sig_unblock: 2, sa_size: 16, sa_handler_off: 0, sa_flags_off: 12, sa_flags: DARWIN_SA_FLAGS,
+            sigbus: 10, sigtrap: 5, sig_unblock: 2, sa_size: 16, sa_handler_off: 0, sa_flags_off: 12, sa_flags: DARWIN_SA_FLAGS,
             st_size_off: 8, st_flags_off: 16, si_addr_off: 24, mc_ptr_off: .Some(48),
             fp_off: 248, sp_off: 264, pc_off: 272, lr_off: .Some(256), ret_sub: 4, map_anon: 4096,
             ss_disable: 4,
         })
         LlvmTarget.X86_64Linux => .Some(CrashTargetLayout {
-            sigbus: 7, sig_unblock: 1, sa_size: 152, sa_handler_off: 0, sa_flags_off: 136, sa_flags: LINUX_SA_FLAGS,
+            sigbus: 7, sigtrap: 5, sig_unblock: 1, sa_size: 152, sa_handler_off: 0, sa_flags_off: 136, sa_flags: LINUX_SA_FLAGS,
             st_size_off: 16, st_flags_off: 8, si_addr_off: 16, mc_ptr_off: .None,
             fp_off: 120, sp_off: 160, pc_off: 168, lr_off: .None, ret_sub: 1, map_anon: 32,
             ss_disable: 2,
         })
+        // Solace (Haiku-derived): 32-byte `sigaction` (handler@0, mask@8, flags@16, userdata@24),
+        // 56-byte `siginfo` with `si_addr` at 24, `ucontext_t` mcontext vregs at 40 (fp 88, sp 160,
+        // pc 168), `MAP_ANONYMOUS` is 0x8, `SIG_UNBLOCK` is 2, SIGBUS is 30, SIGTRAP is 22
+        // (`headers/posix/signal.h`). The kernel calls an `SA_SIGINFO` handler as
+        // `(signo, siginfo*, ucontext*, userdata)` (`src/system/kernel/arch/x86/64/signals.cpp`);
+        // the emitted handler declares the first three and ignores the fourth, which SysV x86-64
+        // passes in `%rcx`.
+        LlvmTarget.X86_64Solace => .Some(CrashTargetLayout {
+            sigbus: 30, sigtrap: 22, sig_unblock: 2, sa_size: 32, sa_handler_off: 0, sa_flags_off: 16, sa_flags: SOLACE_SA_FLAGS,
+            st_size_off: 8, st_flags_off: 16, si_addr_off: 24, mc_ptr_off: .None,
+            fp_off: 88, sp_off: 160, pc_off: 168, lr_off: .None, ret_sub: 1, map_anon: 8,
+            ss_disable: 2,
+        })
         LlvmTarget.X86_64MacOs => .Some(CrashTargetLayout {
-            sigbus: 10, sig_unblock: 2, sa_size: 16, sa_handler_off: 0, sa_flags_off: 12, sa_flags: DARWIN_SA_FLAGS,
+            sigbus: 10, sigtrap: 5, sig_unblock: 2, sa_size: 16, sa_handler_off: 0, sa_flags_off: 12, sa_flags: DARWIN_SA_FLAGS,
             st_size_off: 8, st_flags_off: 16, si_addr_off: 24, mc_ptr_off: .Some(48),
             fp_off: 64, sp_off: 72, pc_off: 144, lr_off: .None, ret_sub: 1, map_anon: 4096,
             ss_disable: 4,
         })
         LlvmTarget.Aarch64Linux => .Some(CrashTargetLayout {
-            sigbus: 7, sig_unblock: 1, sa_size: 152, sa_handler_off: 0, sa_flags_off: 136, sa_flags: LINUX_SA_FLAGS,
+            sigbus: 7, sigtrap: 5, sig_unblock: 1, sa_size: 152, sa_handler_off: 0, sa_flags_off: 136, sa_flags: LINUX_SA_FLAGS,
             st_size_off: 16, st_flags_off: 8, si_addr_off: 16, mc_ptr_off: .None,
             fp_off: 416, sp_off: 432, pc_off: 440, lr_off: .Some(424), ret_sub: 4, map_anon: 32,
             ss_disable: 2,
         })
         // Bionic LP64 puts `sa_flags` at 0 and `sa_handler` at 8 inside a 32-byte `struct sigaction`.
         LlvmTarget.Aarch64Android => .Some(CrashTargetLayout {
-            sigbus: 7, sig_unblock: 1, sa_size: 32, sa_handler_off: 8, sa_flags_off: 0, sa_flags: LINUX_SA_FLAGS,
+            sigbus: 7, sigtrap: 5, sig_unblock: 1, sa_size: 32, sa_handler_off: 8, sa_flags_off: 0, sa_flags: LINUX_SA_FLAGS,
             st_size_off: 16, st_flags_off: 8, si_addr_off: 16, mc_ptr_off: .None,
             fp_off: 416, sp_off: 432, pc_off: 440, lr_off: .Some(424), ret_sub: 4, map_anon: 32,
             ss_disable: 2,
@@ -102,7 +117,7 @@ pub fn crash_target_layout(target: LlvmTarget) -> CrashTargetLayout {
                 TargetArch.X86_64 | TargetArch.Wasm32 => 1
             }
             CrashTargetLayout {
-                sigbus: 0, sig_unblock: 0, sa_size: 0, sa_handler_off: 0, sa_flags_off: 0, sa_flags: 0,
+                sigbus: 0, sigtrap: 0, sig_unblock: 0, sa_size: 0, sa_handler_off: 0, sa_flags_off: 0, sa_flags: 0,
                 st_size_off: 0, st_flags_off: 0, si_addr_off: 0, mc_ptr_off: .None,
                 fp_off: 0, sp_off: 0, pc_off: 0, lr_off: .None, ret_sub, map_anon: 0,
                 ss_disable: 0,
@@ -300,11 +315,23 @@ priv fn push_crash_thread_init(mut out: str, link: str, target: LlvmTarget, layo
 /// while preserving the calling thread's `errno`. If `/dev/null` cannot be opened (for example in
 /// a minimal chroot), falls back to the read end of a closed-writer `pipe` (EOF on read, `EBADF`
 /// on write without `SIGPIPE`); traps via `@llvm.trap` if that also fails.
-priv fn push_reserve_stdio_fds(mut out: str, errno_fn: str) {
-    // F_GETFD=1, O_RDONLY=0, O_WRONLY=1, EINTR=4 match across Linux (x86-64/arm64), Android
-    // (Bionic), and Darwin. Any non-EINTR fcntl failure (EBADF, or a sandbox denying fcntl)
-    // attempts reservation and closes any descriptor != %fd so 0..=2 cannot stay silently open
-    // for reuse by a later file open.
+/// `F_GETFD` for `target`: 1 on Linux/Android/Darwin, 2 on Solace (Haiku `headers/posix/fcntl.h`).
+priv fn crash_f_getfd(target: LlvmTarget) -> i32 {
+    if target is LlvmTarget.X86_64Solace { 2 } else { 1 }
+}
+
+/// `EINTR` as the raw `_errnop` value on `target`: 4 on Linux/Android/Darwin, Haiku's negative
+/// `status_t` `B_INTERRUPTED` (`0x8000000a` = -2147483638) on Solace.
+priv fn crash_eintr(target: LlvmTarget) -> i32 {
+    if target is LlvmTarget.X86_64Solace { -2147483638i32 } else { 4 }
+}
+
+priv fn push_reserve_stdio_fds(mut out: str, errno_fn: str, target: LlvmTarget) {
+    // F_GETFD (1, Solace 2), O_RDONLY=0, O_WRONLY=1, EINTR (4, Solace 0x8000000a). Any
+    // non-EINTR fcntl failure (EBADF, or a sandbox denying fcntl) attempts reservation and closes
+    // any descriptor != %fd so 0..=2 cannot stay silently open for reuse by a later file open.
+    let f_getfd = crash_f_getfd(target)
+    let eintr = crash_eintr(target)
     push_ir_lines(mut out, [
         "define private void @__blood_reserve_stdio_fds() cold noinline #0 {",
         "entry:",
@@ -317,12 +344,12 @@ priv fn push_reserve_stdio_fds(mut out: str, errno_fn: str) {
         "  %more = icmp slt i32 %fd, 3",
         "  br i1 %more, label %probe, label %done",
         "probe:",
-        "  %fl = call i32 (i32, i32, ...) @fcntl(i32 %fd, i32 1)",
+        "  %fl = call i32 (i32, i32, ...) @fcntl(i32 %fd, i32 $f_getfd)",
         "  %is_open = icmp ne i32 %fl, -1",
         "  br i1 %is_open, label %next, label %probe_err",
         "probe_err:",
         "  %pe = load i32, ptr %ep, align 4",
-        "  %p_eintr = icmp eq i32 %pe, 4",
+        "  %p_eintr = icmp eq i32 %pe, $eintr",
         "  br i1 %p_eintr, label %probe, label %open_null",
         "open_null:",
         "  %is_stdin = icmp eq i32 %fd, 0",
@@ -332,7 +359,7 @@ priv fn push_reserve_stdio_fds(mut out: str, errno_fn: str) {
         "  br i1 %open_neg, label %open_err, label %chk_got",
         "open_err:",
         "  %oe = load i32, ptr %ep, align 4",
-        "  %o_eintr = icmp eq i32 %oe, 4",
+        "  %o_eintr = icmp eq i32 %oe, $eintr",
         "  br i1 %o_eintr, label %open_null, label %pipe_fb",
         "pipe_fb:",
         "  %prc = call i32 @pipe(ptr nonnull %pfds)",
@@ -350,7 +377,7 @@ priv fn push_reserve_stdio_fds(mut out: str, errno_fn: str) {
         "  br i1 %d_ok, label %pipe_swap_done, label %pipe_swap_err",
         "pipe_swap_err:",
         "  %de = load i32, ptr %ep, align 4",
-        "  %d_eintr = icmp eq i32 %de, 4",
+        "  %d_eintr = icmp eq i32 %de, $eintr",
         "  br i1 %d_eintr, label %pipe_swap, label %fail_trap",
         "pipe_swap_done:",
         "  %cl_pr = call i32 @close(i32 %pr)",
@@ -393,11 +420,14 @@ priv fn push_crash_init(mut out: str, link: str, target: LlvmTarget, layout: Cra
     // Share the explicit opt-out path: software traps must omit addresses too.
     if target_is_darwin(target) {
         out.push("  %privileged = call i32 @issetugid()\n  %secure = icmp ne i32 %privileged, 0\n")
+    } else if target is LlvmTarget.X86_64Solace {
+        // Solace has no auxv (`getauxval` is an inert shim placeholder): never privileged.
+        out.push("  %secure = icmp ne i64 0, 0\n")
     } else {
         out.push("  %privileged = call i64 @getauxval(i64 23)\n  %secure = icmp ne i64 %privileged, 0\n")
     }
     out.push("  br i1 %secure, label %disable, label %read_env\nread_env:\n")
-    let sigs: [i32; 6] = [11, layout.sigbus, 4, 8, 5, 6]
+    let sigs: [i32; 6] = [11, layout.sigbus, 4, 8, layout.sigtrap, 6]
     let sa_store: str = if layout.sa_handler_off == 0u64 {
         "  store ptr @__blood_crash_handler, ptr %sa, align 8"
     } else {
@@ -439,9 +469,11 @@ priv fn push_buf_copy_cstr(mut out: str, id: view str, cstr: RtCstr) {
     push_buf_copy(mut out, BufCopySpec { id, src: cstr.sym, len })
 }
 
-/// Async-signal-safe `write(2)` drain loop: retries short writes and `EINTR` (4 on Linux/Darwin),
-/// clamps any over-reported return to remaining bytes, and gives up on `0` or non-`EINTR` errors.
-priv fn push_buf_flush(mut out: str, id: str, errno_fn: str) {
+/// Async-signal-safe `write(2)` drain loop: retries short writes and `EINTR` (4 on Linux/Darwin,
+/// Haiku `0x8000000a` on Solace), clamps any over-reported return to remaining bytes, and gives
+/// up on `0` or non-`EINTR` errors.
+priv fn push_buf_flush(mut out: str, id: str, errno_fn: str, target: LlvmTarget) {
+    let eintr = crash_eintr(target)
     push_ir_lines(mut out, [
         "  %fp_$id = load i64, ptr %pos, align 8\n  %fnz_$id = icmp ne i64 %fp_$id, 0\n  br i1 %fnz_$id, label %fl_$id, label %fd_$id",
         "fl_$id:\n  %fep_$id = call ptr @$errno_fn()\n  %fe0_$id = load i32, ptr %fep_$id, align 4\n  br label %fll_$id\nfll_$id:\n  %fo_$id = phi i64 [ 0, %fl_$id ], [ %fo1_$id, %fladv_$id ], [ %fo_$id, %flerr_$id ]",
@@ -450,7 +482,7 @@ priv fn push_buf_flush(mut out: str, id: str, errno_fn: str) {
         "fladv_$id:\n  %fclamp_$id = icmp ule i64 %fw_$id, %fr_$id\n  %fstep_$id = select i1 %fclamp_$id, i64 %fw_$id, i64 %fr_$id",
         "  %fo1_$id = add i64 %fo_$id, %fstep_$id\n  %fmore_$id = icmp ult i64 %fo1_$id, %fp_$id\n  br i1 %fmore_$id, label %fll_$id, label %fld_$id",
         "flchk_$id:\n  %fneg_$id = icmp slt i64 %fw_$id, 0\n  br i1 %fneg_$id, label %flerr_$id, label %fld_$id",
-        "flerr_$id:\n  %fev_$id = load i32, ptr %fep_$id, align 4\n  %feintr_$id = icmp eq i32 %fev_$id, 4\n  br i1 %feintr_$id, label %fll_$id, label %fld_$id",
+        "flerr_$id:\n  %fev_$id = load i32, ptr %fep_$id, align 4\n  %feintr_$id = icmp eq i32 %fev_$id, $eintr\n  br i1 %feintr_$id, label %fll_$id, label %fld_$id",
         "fld_$id:\n  store i32 %fe0_$id, ptr %fep_$id, align 4\n  store i64 0, ptr %pos, align 8\n  br label %fd_$id\nfd_$id:",
     ])
 }
@@ -1293,7 +1325,7 @@ pub fn push_crash_unwind_runtime(mut out: str, link: str, target: LlvmTarget, li
     push_crash_handler(mut out, link, layout)
     push_crash_altstack_dtor(mut out, layout, library)
     push_crash_thread_init(mut out, link, target, layout, library)
-    if !library { push_reserve_stdio_fds(mut out, target_errno_fn(target)) }
+    if !library { push_reserve_stdio_fds(mut out, target_errno_fn(target), target) }
     push_crash_init(mut out, link, target, layout, library)
 }
 

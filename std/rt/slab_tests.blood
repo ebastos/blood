@@ -1063,7 +1063,7 @@ test "box_free_16_batch frees over 64 blocks plus null sentinels and preserves d
 }
 
 test "slab_take_refill clears SLAB_CUR before slab_next can trap" {
-    if std.os.target_os() >= 2 { return }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3) { return }
     let cap: u64 = 4096
     let scratch = provide { RtSys } {
         RtSys.mmap(0, cap, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0)
@@ -1104,7 +1104,7 @@ test "slab_take_refill clears SLAB_CUR before slab_next can trap" {
 }
 
 test "slab_abandon_all clears kept list and owned count before scrub check traps" {
-    if std.os.target_os() >= 2 { return }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3) { return }
     let cap: u64 = 4096
     let scratch = provide { RtSys } {
         RtSys.mmap(0, cap, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0)

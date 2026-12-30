@@ -529,6 +529,26 @@ pub fn push_runtime_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, 
                         emit_ir1(mut out, fe, "  %pkp_~n = inttoptr i64 ~0 to ptr\n  call void @WakeByAddressAll(ptr %pkp_~n)\n", n, a)
                     }
                 }
+            } else if c.target is LlvmTarget.X86_64Solace {
+                // Solace has no futex syscall: wait/wake go through the runtime shim's
+                // pthread mutex/cond table (`__blood_solace_park_wait`/`_wake`, defined in
+                // `solace_abi.c`). A wake with the word unchanged is re-parked by the
+                // caller's loop, so value-change semantics match FUTEX_WAIT.
+                match park_op {
+                    ParkOp.Wait => {
+                        push_c_decls(mut fe.traps.sites, ["__blood_solace_park_wait"], c.target)
+                        let er = expected ?? fail BodyGap { reason: "park wait missing expected" }
+                        emit_ir2(mut out, fe, "  call void @__blood_solace_park_wait(i64 ~0, i32 ~1)\n", n, a, reg_ssa(fe, er))
+                    }
+                    ParkOp.WakeOne => {
+                        push_c_decls(mut fe.traps.sites, ["__blood_solace_park_wake"], c.target)
+                        emit_ir1(mut out, fe, "  call void @__blood_solace_park_wake(i64 ~0, i32 1)\n", n, a)
+                    }
+                    ParkOp.WakeAll => {
+                        push_c_decls(mut fe.traps.sites, ["__blood_solace_park_wake"], c.target)
+                        emit_ir1(mut out, fe, "  call void @__blood_solace_park_wake(i64 ~0, i32 2147483647)\n", n, a)
+                    }
+                }
             } else {
                 push_c_decls(mut fe.traps.sites, ["syscall"], c.target)
                 let nr = if c.target is LlvmTarget.Aarch64Linux | LlvmTarget.Aarch64Android { "98" } else { "202" }

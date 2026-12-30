@@ -1666,7 +1666,7 @@ priv fn poll_sys_fd_roundtrip(read_fd: i32, tag: u64) -> bool needs { std.sys.Po
 }
 
 priv fn poll_test_make_ready_pipe() -> PollTestFdPair needs { PollTestPipeSys } fails { std.os.Errno } {
-    if std.os.target_os() >= 2u8 { fail std.os.Errno { code: std.os.ENOSYS } }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { fail std.os.Errno { code: std.os.ENOSYS } }
     let pair = PollTestFdPair { read_fd: -1, write_fd: -1 }
     let rc: i32 = PollTestPipeSys.pipe(mut pair)?
     assert rc == 0i32
@@ -1678,7 +1678,7 @@ priv fn poll_test_make_ready_pipe() -> PollTestFdPair needs { PollTestPipeSys } 
 }
 
 priv fn poll_test_close_pipe(pair: PollTestFdPair) needs { PollTestPipeSys } {
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return }
     if pair.write_fd >= 0i32 { let _ = try PollTestPipeSys.pipe_close(pair.write_fd) }
     if pair.read_fd >= 0i32 { let _ = try PollTestPipeSys.pipe_close(pair.read_fd) }
 }
@@ -1725,7 +1725,7 @@ test "std.sys.Poll and std.sim.NetCtrl are shareable across PoolTasks fork worke
     provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Poll.Live } {
         assert poll_fork_probe(300u64)
         assert poll_fork_four_wakers(310u64)
-        if std.os.target_os() < 2u8 {
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8) {
             provide { PollTestPipeSys } {
                 let p0: PollTestFdPair = poll_test_make_ready_pipe()?
                 defer poll_test_close_pipe(p0)
@@ -2164,7 +2164,7 @@ test "wake_cell_may_suppress turns true on poll_cancel_wake and stays sticky aft
         assert poll_unscoped_mode(p.wake_cell, .Some(1u64)) is .Unscoped
         let drained = false
         for _ in 0..4 {
-            let n = provide { std.os.EpollSys, std.os.KqueueSys } {
+            let n = provide { std.os.EpollSys, std.os.KqueueSys, std.os.Libc } {
                 system_wait(mut p, mut out, .Some(1_000_000_000))?
             }
             if p.was_interrupted() { continue }
@@ -2359,7 +2359,7 @@ test "Poll.Live wait budget drains on stalled clocks and clamps timeout credit" 
             let out: Vec<std.sys.PollEvent> = []
             let saw_empty = false
             for _ in 0..4 {
-                let n = provide { std.os.EpollSys, std.os.KqueueSys } {
+                let n = provide { std.os.EpollSys, std.os.KqueueSys, std.os.Libc } {
                     system_wait(mut p, mut out, .Some(1_000_000))?
                 }
                 if p.was_interrupted() { continue }
@@ -2373,7 +2373,7 @@ test "Poll.Live wait budget drains on stalled clocks and clamps timeout credit" 
             let saw_loop = false
             for _ in 0..4 {
                 let init = poll_budget_start(.Some(2_000_000), 0)
-                let n = provide { std.os.EpollSys, std.os.KqueueSys } {
+                let n = provide { std.os.EpollSys, std.os.KqueueSys, std.os.Libc } {
                     system_wait_loop(mut p, mut out, .Some(2_000_000), .Unscoped, init)?
                 }
                 if p.was_interrupted() { continue }
@@ -2428,7 +2428,7 @@ test "Poll.Live records kernel timeout credit only on genuine zero-event waits" 
             std.rt.poll_cancel_wake(p.wake_cell)
             let saw_stale = false
             for _ in 0..4 {
-                let stale_n = provide { std.os.EpollSys, std.os.KqueueSys } {
+                let stale_n = provide { std.os.EpollSys, std.os.KqueueSys, std.os.Libc } {
                     system_wait(mut p, mut out, .Some(100_000_000))?
                 }
                 if p.was_interrupted() { continue }
@@ -2448,7 +2448,7 @@ test "Poll.Live records kernel timeout credit only on genuine zero-event waits" 
             // A quiet finite wait records its exact kernel timeout credit, and `close` clears it.
             let saw_timeout = false
             for _ in 0..4 {
-                let quiet_n = provide { std.os.EpollSys, std.os.KqueueSys } {
+                let quiet_n = provide { std.os.EpollSys, std.os.KqueueSys, std.os.Libc } {
                     system_wait(mut p, mut out, .Some(1_000_000))?
                 }
                 if p.was_interrupted() { continue }

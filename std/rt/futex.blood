@@ -5,7 +5,7 @@ namespace std.rt;
 /// `os_sync_wait_on_address_with_timeout` (libSystem, macOS 14.4+ / iOS 17.4+ / tvOS 17.4+ /
 /// visionOS 1.1+ / watchOS 10.4+), and POSIX `nanosleep` for the bounded backoff used when a
 /// native timed wait is absent or fails persistently.
-@target(os: "linux", os: "macos")
+@target(os: "linux", os: "macos", os: "solace")
 priv shareable extern service WaitSys {
     @target(os: "linux") fn futex_wait(
         nr: i64,
@@ -24,7 +24,11 @@ priv shareable extern service WaitSys {
         clockid: u32,
         timeout_ns: u64,
     ) -> i32 = "os_sync_wait_on_address_with_timeout"
-    @target(os: "linux", os: "macos") fn nanosleep(mut req: std.os.Timespec, mut rem: std.os.Timespec) -> i32 = "nanosleep";
+    @target(os: "linux", os: "macos", os: "solace") fn nanosleep(mut req: std.os.Timespec, mut rem: std.os.Timespec) -> i32 = "nanosleep";
+    /// Solace runtime shim (`solace_abi.c`): blocks while the word at `addr` equals
+    /// `expected` for at most `timeout_ns` nanoseconds over a pthread cond timed wait.
+    /// Answers `0` when the word changed (or a wake arrived) and non-zero on timeout.
+    @target(os: "solace") fn solace_park_wait_timeout(addr: u64, expected: u32, timeout_ns: u64) -> i32 = "__blood_solace_park_wait_timeout";
 }
 
 /// Timed futex / Darwin `os_sync_wait_on_address_with_timeout` constants.
@@ -420,6 +424,11 @@ priv fn native_wait_once(addr: u64, expected: u32, chunk_ns: u64) -> WaitOutcome
         }
         let err = if rc == -1 { rt_posix_errno(0) } else { 0 }
         classify_darwin_os_sync_wait(rc, err)
+    } else if std.os.target_os() == 4u8 {
+        // Solace: the runtime shim's timed park wait (pthread cond). A zero answer means the
+        // word changed or a wake arrived; non-zero is the expired slice.
+        let rc: i32 = provide { WaitSys } { WaitSys.solace_park_wait_timeout(addr, expected, chunk_ns) }
+        if rc == 0i32 { WaitOutcome.Woken } else { WaitOutcome.Timeout }
     } else {
         WaitOutcome.Unsupported
     }

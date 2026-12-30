@@ -134,7 +134,7 @@ test "term_exit: te_decode_stat_id handles 144-byte Darwin and Linux 64-bit layo
 }
 
 test "term_exit: cold queries leave TermExitState unmapped (ROOT_TERM_STATE exit slot stays 0)" {
-    let ok: bool = if std.os.target_os() >= 2u8 {
+    let ok: bool = if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8 || std.os.target_os() == 4u8) {
         true
     } else {
         let cold_before: bool = te_get_state() == 0u64

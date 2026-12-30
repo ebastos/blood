@@ -407,6 +407,21 @@ pub fn target_setjmp_abi(t: LlvmTarget) -> TargetSetjmpAbi {
             jmp_buf_bytes: 192,
             jmp_buf_align: 8,
         }
+        LlvmTarget.X86_64Solace => {
+            // Solace libroot exports `_setjmp`/`_longjmp` over an 8x u64 register `jmp_buf`
+            // (`headers/posix/arch/x86_64/arch_setjmp.h`): 64 bytes, 8-aligned.
+            TargetSetjmpAbi {
+                setjmp_sym: "_setjmp",
+                longjmp_sym: "_longjmp",
+                setjmp_decl: if target_uses_nonlazybind(t) { DECL_UNIX_SETJMP_NONLAZY } else { DECL_UNIX_SETJMP },
+                longjmp_decl: if target_uses_nonlazybind(t) { DECL_UNIX_LONGJMP_NONLAZY } else { DECL_UNIX_LONGJMP },
+                frame_intrinsic_sym: .None,
+                frame_intrinsic_decl: .None,
+                frame_call_ir: .None,
+                jmp_buf_bytes: 64,
+                jmp_buf_align: 8,
+            }
+        }
         // Exhaustive over `LlvmTarget` so a new target cannot silently inherit 256 B.
         LlvmTarget.Aarch64Linux
         | LlvmTarget.X86_64Linux
@@ -639,6 +654,9 @@ pub fn rt_sig(sym: str) -> Option<RtSig> {
 /// and Wasm stay plain `thread_local` (COFF has no initial-exec model, Wasm is single-threaded).
 pub fn rt_tls_model(mode: RtMode, target: LlvmTarget) -> str {
     if target_is_coff(target) || target_is_wasm(target) { return "thread_local" }
+    // Solace's runtime_loader rejects `DF_STATIC_TLS` and has no TPOFF handling, so initial-exec
+    // and LLD-relaxed local-exec read the wrong address. Keep general-dynamic (`__tls_get_addr`).
+    if target is LlvmTarget.X86_64Solace { return "thread_local" }
     match mode {
         RtMode.Program | RtMode.HostExport => "thread_local(initialexec)"
         RtMode.Library | RtMode.Shared | RtMode.Resident => "thread_local"

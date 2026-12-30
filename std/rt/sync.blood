@@ -27,15 +27,15 @@ pub enum ThreadPtr {
 }
 
 priv shareable extern service ThreadSys {
-    @target(os = "linux", os = "macos") fn create(mut tid: u64, attr: std.Option<ThreadPtr>, start: ThreadPtr, arg: ThreadPtr) -> i32 = "pthread_create";
-    @target(os = "linux", os = "macos") fn detach(tid: ThreadPtr) -> i32 = "pthread_detach";
+    @target(os = "linux", os = "macos", os = "solace") fn create(mut tid: u64, attr: std.Option<ThreadPtr>, start: ThreadPtr, arg: ThreadPtr) -> i32 = "pthread_create";
+    @target(os = "linux", os = "macos", os = "solace") fn detach(tid: ThreadPtr) -> i32 = "pthread_detach";
     /// Waits for a joinable worker thread to exit ([[pool_reap_one_retired]]), so the shared
     /// OS-thread budget unit it held is released only once the kernel thread is gone.
-    @target(os = "linux", os = "macos") fn join(tid: ThreadPtr, ret: std.Option<ThreadPtr>) -> i32 = "pthread_join";
+    @target(os = "linux", os = "macos", os = "solace") fn join(tid: ThreadPtr, ret: std.Option<ThreadPtr>) -> i32 = "pthread_join";
     /// The calling thread's own `pthread_t` ([[pool_thread_exit_hook]]).
-    @target(os = "linux", os = "macos") fn self_id() -> u64 = "pthread_self";
-    @target(os = "linux", os = "macos") fn yield_now() -> i32 = "sched_yield";
-    @target(os = "linux", os = "macos") fn config(name: i32) -> i64 = "sysconf";
+    @target(os = "linux", os = "macos", os = "solace") fn self_id() -> u64 = "pthread_self";
+    @target(os = "linux", os = "macos", os = "solace") fn yield_now() -> i32 = "sched_yield";
+    @target(os = "linux", os = "macos", os = "solace") fn config(name: i32) -> i64 = "sysconf";
     /// The CPUs this process may run on, as the `cpu_set_t` of `bytes` at `mask`: Linux's
     /// `sched_getaffinity`. A target without it never reaches the call ([[affinity_cpus]] asks
     /// `config` there), and the emitter stubs or drops the unused declaration.
@@ -45,7 +45,7 @@ priv shareable extern service ThreadSys {
     fn thread_init() = "__blood_rt_thread_init";
     /// Immediate process termination bypassing recoverable `@export` `_longjmp` handlers when runtime
     /// active-scope metadata is corrupt or cyclic.
-    @target(os = "linux", os = "macos", os = "windows") fn exit_fatal(code: i32) = "_exit";
+    @target(os = "linux", os = "macos", os = "windows", os = "solace") fn exit_fatal(code: i32) = "_exit";
 }
 
 /// The CPU clock of a thread, which any thread of the process may read ([[thread_look]]).
@@ -79,7 +79,7 @@ priv const DARWIN_THREAD_BASIC_INFO_WORDS: u32 = 10;
 priv const DARWIN_THREAD_RUNNING: i32 = 1;
 
 /// `pthread_attr_*` on an attribute block the caller owns: thread-safe.
-@target(os = "linux", os = "macos")
+@target(os = "linux", os = "macos", os = "solace")
 priv shareable extern service ThreadAttrSys {
     fn init(attr: ThreadPtr) -> i32 = "pthread_attr_init";
     fn stack(attr: ThreadPtr, bytes: u64) -> i32 = "pthread_attr_setstacksize";
@@ -100,7 +100,7 @@ priv shareable extern service PoolSysWin { @c_symbol("blood_rt_pool_entry_win") 
 @target(os = "linux", os = "macos", os = "windows")
 priv shareable extern service PoolHookSys { @c_symbol("blood_rt_pool_hook") fn hook() -> std.ffi.CFn<u64>; }
 
-@target(os = "linux", os = "macos", os = "windows")
+@target(os = "linux", os = "macos", os = "windows", os = "solace")
 priv shareable extern service PoolHookCall { @indirect fn call(fp: u64, op: u64, page: u64, a: u64, b: u64, c: u64) -> u64; }
 
 priv const POOL_HOOK_ENTER: u64 = 1u64;
@@ -112,7 +112,7 @@ priv const POOL_HOOK_THREAD_EXIT: u64 = 3u64;
 /// Zero on WASM, where [[pool_page]] never maps a page.
 @overflow(trap)
 priv fn pool_hook_addr() -> u64 {
-    if std.os.target_os() == 3u8 { 0u64 } else {
+    if std.os.target_os() == 3u8 || std.os.target_os() == 4u8 { 0u64 } else {
         if false { let _ = pool_hook_entry(0u64, 0u64, 0u64, 0u64, 0u64); () }
         std.ffi.CFn.raw(provide { PoolHookSys } { PoolHookSys.hook() })
     }
@@ -123,6 +123,7 @@ priv fn pool_hook_addr() -> u64 {
 priv shareable extern service JobSys { fn run(code: u64, env: u64) = "blood_rt_run_job"; }
 
 /// Malloc storage for an opaque pthread_attr_t: 56 bytes on Linux x86-64, 64 on Darwin arm64.
+/// Haiku's `pthread_attr_t` is a pointer, so the first 8 bytes hold that pointer in this slot.
 pub const THREAD_ATTR_BYTES: u64 = 64;
 
 /// Every worker's stack, as the main thread's default: the pthread default (512 KiB on Darwin,
@@ -1635,7 +1636,7 @@ priv fn pool_narrowed_to_one_on(page: u64) -> bool {
 @cold
 @overflow(trap)
 priv fn pool_width_nudge_narrow(page: u64) {
-    if std.os.target_os() >= 3 || !pool_page_is_live(page) || !pool_narrowed_to_one_on(page) { return () }
+    if std.os.target_os() == 3 || !pool_page_is_live(page) || !pool_narrowed_to_one_on(page) { return () }
     if std.rt.atomic_load_at<u32>(page + POOL_WIDTH_PROBE_OFF, std.sync.Ordering.SeqCst) == 0u32 {
         std.rt.atomic_store_at<u32>(page + POOL_WIDTH_PROBE_OFF, 1u32, std.sync.Ordering.SeqCst)
     }
@@ -3222,7 +3223,7 @@ priv fn pool_base_want(cpus: u64, limit: u64) -> u64 {
 @overflow(wrap)
 priv fn pool_initial_want(cpus: u64, limit: u64, quota_cpus: u64, eff_budget: u64, cap: u64) -> u64 {
     let base_want: u64 = pool_base_want(cpus, limit);
-    let rescue_ok: bool = std.os.target_os() < 3u8 && pool_rescue_budget_has_room(eff_budget, cap);
+    let rescue_ok: bool = std.os.target_os() != 3u8 && pool_rescue_budget_has_room(eff_budget, cap);
     if limit == 0u64 && rescue_ok && quota_cpus > 0u64 && quota_cpus < base_want {
         quota_cpus
     } else {
@@ -3311,7 +3312,7 @@ pub fn pool_rescue_start_commit(page: u64, now_ns: u64) -> bool {
 /// refused the thread ([[pool_rescue_start_commit]]). One that another caller is starting counts as there.
 @overflow(trap)
 priv fn pool_rescue_start(page: u64) -> bool {
-    if std.os.target_os() >= 3 || !pool_page_is_live(page) { return true }
+    if std.os.target_os() == 3 || !pool_page_is_live(page) { return true }
     if std.rt.atomic_load_at<u64>(page + POOL_RESCUE_STATE_OFF, .SeqCst) != 0 { return true }
     !pool_rescue_budget_ok(page) || !pool_rescue_start_commit(page, std.rt.monotonic_ns())
 }
@@ -3320,7 +3321,7 @@ priv fn pool_rescue_start(page: u64) -> bool {
 /// bounded-slice retry): only while it is off and carriers exist, without waiting on the spawn lock.
 @overflow(trap)
 priv fn pool_rescue_try_start(page: u64) {
-    if std.os.target_os() >= 3 || !pool_page_is_real(page) { return () }
+    if std.os.target_os() == 3 || !pool_page_is_real(page) { return () }
     if std.rt.atomic_load_at<u64>(page + POOL_SPAWNED_OFF, std.sync.Ordering.Acquire) < 2 { return () }
     let _ = pool_rescue_start(page)
 }
@@ -5635,7 +5636,7 @@ pub fn pool_win_create_and_commit(
 pub fn pool_posix_create_and_commit(
     attr_a: u64, entry_a: u64, arg_a: u64, created_a: u64, pub_page: u64, pub_slot: u64,
 ) -> bool {
-    if std.os.target_os() >= 2u8 { return false }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8 || std.os.target_os() == 4u8) { return false }
     let tid: u64 = 0u64;
     let attrs = std.Option<ThreadPtr>.Some { value: ThreadPtr.Raw { addr: attr_a } };
     let ok: bool = provide { ThreadSys } {
@@ -5668,7 +5669,7 @@ priv fn spawn_worker_raw_publish(arg: u64, pub_page: u64, pub_slot: u64, created
         // `CreateThread` fails, or owned and freed by [[pool_win_take_start]] once `h` is stored.
         // Avoids any parent stack reference or ack spin loop if a trap unwinds after thread creation.
         pool_win_create_and_commit(entry, arg, created_a, pub_page, pub_slot)
-    } else if std.os.target_os() == 3u8 {
+    } else if std.os.target_os() == 3u8 || std.os.target_os() == 4u8 {
         false
     } else {
         if false { let _ = pool_thread_entry(0); () }

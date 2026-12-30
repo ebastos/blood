@@ -2134,7 +2134,7 @@ test "Stdio.write_err_bytes_no_sigpipe and tty_write_err_no_sigpipe bypass fd 2 
     assert check_no_sigpipe_non_system_layers()?
     // On POSIX (including macOS where SystemStdio runs fcntl(2, F_SETNOSIGPIPE)), close real fd 2
     // inside a forked child so concurrent tests in the parent never race on descriptor 2.
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return }
     provide { std.os.Libc, std.r#test.TrapChild } {
         let (status, out) = std.r#test.child_report() {
             let code = child_check_no_sigpipe_closed_fd(.Stderr)
@@ -2333,7 +2333,7 @@ priv fn child_check_darwin_nosigpipe_independent_fds() -> i32 {
 }
 
 test "SystemStdio.write_err_bytes_no_sigpipe survives closed stderr pipe under SIG_DFL and restores guard" {
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return }
     provide { std.os.Libc, std.r#test.TrapChild } {
         let (status, out) = std.r#test.child_report() {
             let code = child_check_system_stdio_broken_pipe(.Stderr)
@@ -2707,7 +2707,7 @@ test "Stdio.read_in_max caps Capture, returns zero on empty layers, defaults ENO
 }
 
 test "Stdio.read_in_max and read_all_bytes cap reads on a POSIX pipe without overreading" {
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return }
     provide { std.os.Libc, TtyTestPipeSys } {
         let fds: std.sys.PipePair = std.sys.PipePair { read: -1, write: -1 }
         let _ = TtyTestPipeSys.pipe(mut fds)?

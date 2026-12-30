@@ -139,7 +139,7 @@ pub type std.sys.Width = u64 where self >= 1;
 pub const std.sys.SIGKILL: i32 = 9;
 
 /// The signal a write to a pipe no one reads raises, which ends a process that does not ignore it.
-pub const std.sys.SIGPIPE: i32 = 13;
+pub const std.sys.SIGPIPE: i32 = if std.os.target() is .Solace { 7 } else { 13 };
 
 /// `signal`'s "ignore this signal" handler, the same number on Darwin and Linux.
 pub const std.sys.SIG_IGN: u64 = 1;
@@ -159,8 +159,8 @@ pub const std.sys.BATCH_GUARD_BEAT_US: i32 = 50000;
 priv const BATCH_NAP_MIN_US: i32 = 1000;
 
 /// `sigprocmask`'s "add these to the mask" and "set the mask to this" (`SIG_BLOCK`, `SIG_SETMASK`).
-pub const std.sys.SIG_BLOCK: i32 = if std.os.linux() { 0 } else { 1 };
-pub const std.sys.SIG_SETMASK: i32 = if std.os.linux() { 2 } else { 3 };
+pub const std.sys.SIG_BLOCK: i32 = if std.os.target() is .Solace { 1 } else if std.os.linux() { 0 } else { 1 };
+pub const std.sys.SIG_SETMASK: i32 = if std.os.target() is .Solace { 3 } else if std.os.linux() { 2 } else { 3 };
 
 /// `POSIX_SPAWN_SETPGROUP` (`2` on Darwin and Linux): places a child in its own process group, so
 /// a batch budget or `PipeChild.abort` kills its entire process tree.
@@ -168,16 +168,16 @@ pub const std.sys.SPAWN_SETPGROUP: i16 = 2;
 
 /// `POSIX_SPAWN_SETSIGDEF` (`4` on Darwin and Linux): resets the attribute's signals to `SIG_DFL`
 /// in the child, so a `SIG_IGN` an open `SignalWatcher` installed is not inherited across `exec`.
-pub const std.sys.SPAWN_SETSIGDEF: i16 = 4;
+pub const std.sys.SPAWN_SETSIGDEF: i16 = if std.os.target() is .Solace { 16 } else { 4 };
 
 /// `POSIX_SPAWN_SETSIGMASK` (`8` on Darwin and Linux): starts the child with the attribute's
 /// signal mask: the mask a batch hands it, less what an open `SignalWatcher` blocked.
-pub const std.sys.SPAWN_SETSIGMASK: i16 = 8;
+pub const std.sys.SPAWN_SETSIGMASK: i16 = if std.os.target() is .Solace { 32 } else { 8 };
 
 /// `POSIX_SPAWN_SETSID` (`0x80` on Linux, `0x0400` on Darwin): starts the child in a new session
 /// and process group (`sid == pgid == pid`) with no controlling terminal. Do not combine with
 /// `SPAWN_SETPGROUP`, as `setsid` already makes the child a process-group leader.
-pub const std.sys.SPAWN_SETSID: i16 = if std.os.linux() { 128 } else { 1024 };
+pub const std.sys.SPAWN_SETSID: i16 = if std.os.target() is .Solace { 64 } else if std.os.linux() { 128 } else { 1024 };
 
 @derive(Copy)
 priv enum SpawnGroup {
@@ -227,16 +227,16 @@ pub const std.sys.P_PID: i32 = 1;
 pub const std.sys.P_PGID: i32 = 2;
 
 /// `waitid`'s flag selecting children that have terminated (`0x0000_0004` on Linux and Darwin).
-pub const std.sys.WEXITED: i32 = 4;
+pub const std.sys.WEXITED: i32 = if std.os.target() is .Solace { 8 } else { 4 };
 
 /// `waitid`'s flag keeping a reported child waitable (unreaped) so its PID/PGID stays pinned
 /// until a subsequent `waitpid` (`0x0100_0000` on Linux, `0x0000_0020` on Darwin).
-pub const std.sys.WNOWAIT: i32 = if std.os.linux() { 16777216 } else { 32 };
+pub const std.sys.WNOWAIT: i32 = if std.os.target() is .Solace { 32 } else if std.os.linux() { 16777216 } else { 32 };
 
 /// `siginfo_t.si_code` values reported for `SIGCHLD` termination, identical on Linux and Darwin.
-pub const std.sys.CLD_EXITED: i32 = 1;
-pub const std.sys.CLD_KILLED: i32 = 2;
-pub const std.sys.CLD_DUMPED: i32 = 3;
+pub const std.sys.CLD_EXITED: i32 = if std.os.target() is .Solace { 60 } else { 1 };
+pub const std.sys.CLD_KILLED: i32 = if std.os.target() is .Solace { 61 } else { 2 };
+pub const std.sys.CLD_DUMPED: i32 = if std.os.target() is .Solace { 62 } else { 3 };
 
 /// Default 10 ms reap-poll slice in microseconds (`RUN_EXIT_POLL_NS` in us); currently unused
 /// internally because budgeted waits block on kernel exit notifications with bounded backoff.
@@ -257,37 +257,37 @@ pub const std.sys.MODE_FILE: u16 = 420;
 /// (`signal`, `sigaction`, `_exit`, `execve`, and `kill` of a pid outside the run) stay the caller's business.
 pub shareable extern service std.sys.ProcSys {
     /// Waits for `pid`, a child this run spawned, and writes its wait status into `status`.
-    @target(os = "linux", os = "macos")
+    @target(os = "linux", os = "macos", os = "solace")
     fn wait(pid: i32, mut status: std.sys.SpawnStatus, options: i32) -> i32 fails { std.os.Errno } = "waitpid";
-    @target(os = "linux", os = "macos")
+    @target(os = "linux", os = "macos", os = "solace")
     fn actions_init(mut actions: std.sys.SpawnActions) -> i32 = "posix_spawn_file_actions_init";
-    @target(os = "linux", os = "macos")
+    @target(os = "linux", os = "macos", os = "solace")
     fn actions_destroy(mut actions: std.sys.SpawnActions) -> i32 = "posix_spawn_file_actions_destroy";
     /// Opens `path` in the child as `fd` with `open` `flags`, creating it with `mode`.
-    @target(os = "linux", os = "macos")
+    @target(os = "linux", os = "macos", os = "solace")
     fn actions_open(mut actions: std.sys.SpawnActions, fd: i32, path: str, flags: i32, mode: u16) -> i32 = "posix_spawn_file_actions_addopen";
     /// Duplicates this run's pipe `from` to `to` in the child.
-    @target(os = "linux", os = "macos")
+    @target(os = "linux", os = "macos", os = "solace")
     fn actions_dup(mut actions: std.sys.SpawnActions, from: i32, to: i32) -> i32 = "posix_spawn_file_actions_adddup2";
     /// Makes `path` the child's working directory, leaving this process where it is (Darwin only;
     /// call [[std.sys.actions_dir]] for portable Linux/macOS handling).
     @target(os = "macos")
     fn actions_dir(mut actions: std.sys.SpawnActions, path: str) -> i32 fails { std.os.Errno } = "posix_spawn_file_actions_addchdir_np";
-    @target(os = "linux", os = "macos")
+    @target(os = "linux", os = "macos", os = "solace")
     fn pipe(mut fds: std.sys.PipePair) -> i32 fails { std.os.Errno } = "pipe";
     /// `pipe` with `flags` set on both ends as it makes them. Called on Linux only: Darwin's headers
     /// declare none, though its library exports one.
     @target(os = "linux")
     fn pipe2(mut fds: std.sys.PipePair, flags: i32) -> i32 fails { std.os.Errno } = "pipe2";
     /// Sends `sig` to `pid`, a child this run spawned: `0`, or `-1` with `errno` set.
-    @target(os = "linux", os = "macos")
+    @target(os = "linux", os = "macos", os = "solace")
     fn kill(pid: i32, sig: i32) -> i32 = "kill";
     /// Sends `sig` to any process `pid` (`SIGTERM` 15, `SIGKILL` 9, `0` to probe it), failing
     /// with its `errno`.
-    @target(os = "linux", os = "macos")
+    @target(os = "linux", os = "macos", os = "solace")
     fn send_signal(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill";
     /// Sets the process-wide disposition of `sig` to `handler`, answering the one it had.
-    @target(os = "linux", os = "macos")
+    @target(os = "linux", os = "macos", os = "solace")
     fn signal(sig: i32, handler: u64) -> u64 = "signal";
     /// Darwin `sigaction(2)`: when `act` is `Some`, installs it for `sig`; when `None`
     /// (`NULL`), queries the current disposition without modifying it. Writes the prior/current
@@ -300,38 +300,44 @@ pub shareable extern service std.sys.ProcSys {
     @target(os = "linux")
     fn linux_sigaction(sig: i32, act: Option<std.os.LinuxSigaction>, mut old: std.os.LinuxSigaction) -> i32 fails { std.os.Errno } = "sigaction";
     /// Ends the process at once with `status`, running no exit handlers.
-    @target(os = "linux", os = "macos", os = "windows", os = "wasm")
+    @target(os = "linux", os = "macos", os = "windows", os = "wasm", os = "solace")
     fn _exit(status: i32) = "_exit";
     /// Starts `path` with `argv`, `envp`, optional `actions`, and optional `attrs` (`PATH` search when no `/`).
     @target(os = "linux", os = "macos")
     fn spawn_attrs(mut pid: std.sys.SpawnPid, path: str, actions: Option<std.sys.SpawnActions>, attrs: Option<std.sys.SpawnAttrs>, argv: Vec<str>, envp: Vec<str>) -> i32 fails { std.os.Errno } = "posix_spawnp";
+    /// Solace `posix_spawnp` returning its raw status: `0` on success, a positive POSIX errno
+    /// on the fork/vfork path (`spawn.cpp` returns `errno`), or a negative Haiku `status_t` on
+    /// the load-image path (`__look_up_in_path` / `__load_image_at_path` / `resume_thread`).
+    /// Callers normalize both through [[std.rt.rt_haiku_status_to_errno]].
+    @target(os = "solace")
+    fn solace_spawn_attrs(mut pid: std.sys.SpawnPid, path: str, actions: Option<std.sys.SpawnActions>, attrs: Option<std.sys.SpawnAttrs>, argv: Vec<str>, envp: Vec<str>) -> i32 = "posix_spawnp";
     /// Replaces the current process image with `path`, passing `argv` and `envp` directly (no `PATH` search).
-    @target(os = "linux", os = "macos")
+    @target(os = "linux", os = "macos", os = "solace")
     fn execve(path: str, argv: Vec<str>, envp: Vec<str>) -> i32 fails { std.os.Errno } = "execve";
-    @target(os = "linux", os = "macos")
+    @target(os = "linux", os = "macos", os = "solace")
     fn attrs_init(mut attrs: std.sys.SpawnAttrs) -> i32 = "posix_spawnattr_init";
-    @target(os = "linux", os = "macos")
+    @target(os = "linux", os = "macos", os = "solace")
     fn attrs_destroy(mut attrs: std.sys.SpawnAttrs) -> i32 = "posix_spawnattr_destroy";
-    @target(os = "linux", os = "macos")
+    @target(os = "linux", os = "macos", os = "solace")
     fn attrs_flags(mut attrs: std.sys.SpawnAttrs, flags: i16) -> i32 = "posix_spawnattr_setflags";
-    @target(os = "linux", os = "macos")
+    @target(os = "linux", os = "macos", os = "solace")
     fn attrs_pgroup(mut attrs: std.sys.SpawnAttrs, pgroup: i32) -> i32 = "posix_spawnattr_setpgroup";
-    @target(os = "linux", os = "macos")
+    @target(os = "linux", os = "macos", os = "solace")
     fn attrs_sigmask(mut attrs: std.sys.SpawnAttrs, mut mask: std.sys.SigSet) -> i32 = "posix_spawnattr_setsigmask";
-    @target(os = "linux", os = "macos")
+    @target(os = "linux", os = "macos", os = "solace")
     fn attrs_sigdefault(mut attrs: std.sys.SpawnAttrs, mut set: std.sys.SigSet) -> i32 = "posix_spawnattr_setsigdefault";
     /// Changes this thread's signal mask by `how` with `set`, writing the mask it had into `old`.
-    @target(os = "linux", os = "macos")
+    @target(os = "linux", os = "macos", os = "solace")
     fn sigmask(how: i32, mut set: std.sys.SigSet, mut old: std.sys.SigSet) -> i32 = "sigprocmask";
     /// The signals raised while this thread holds them back.
-    @target(os = "linux", os = "macos")
+    @target(os = "linux", os = "macos", os = "solace")
     fn sigpending(mut set: std.sys.SigSet) -> i32 = "sigpending";
     /// Waits for a child selected by `idtype` (`P_ALL`, `P_PID`, `P_PGID`) and `id` with `options`
     /// (combining e.g. `WEXITED`, `WNOHANG`, and `WNOWAIT`), writing its `siginfo_t` into `info`.
     /// Callers must zero-initialize `info` via [[std.sys.WaitSigInfo.zero]] before calling with
     /// `WNOHANG`, because POSIX returns `0` without guaranteeing `info` is cleared when no child
     /// changed state.
-    @target(os = "linux", os = "macos")
+    @target(os = "linux", os = "macos", os = "solace")
     fn waitid(idtype: i32, id: u32, mut info: std.sys.WaitSigInfo, options: i32) -> i32 fails { std.os.Errno } = "waitid";
 }
 
@@ -351,6 +357,33 @@ pub fn std.sys.decode_waitid_siginfo(linux: bool, info: std.sys.WaitSigInfo) -> 
     let exit: std.sys.Exit = if info.code == std.sys.CLD_EXITED {
         std.sys.Exit.Code { code: (raw_status & 255i32).to_u8() }
     } else if info.code == std.sys.CLD_KILLED || info.code == std.sys.CLD_DUMPED {
+        if raw_status > 0i32 && raw_status <= 255i32 {
+            std.sys.Exit.Signal { number: raw_status.to_u8() }
+        } else {
+            std.sys.Exit.Unknown
+        }
+    } else {
+        std.sys.Exit.Unknown
+    };
+    Option.Some(std.sys.WaitIdInfo { pid, exit })
+}
+
+/// Decodes `info` filled by [[std.sys.ProcSys.waitid]] for `WEXITED` on Solace (Haiku-derived):
+/// `siginfo_t` (`headers/posix/signal.h`) lays out `si_signo` at 0, `si_code` at 4 (the
+/// [[std.sys.WaitSigInfo.errno_val]] field), `si_errno` at 8, `si_pid` at 12 (`word3`), and
+/// `si_status` at 32 (`tail[0]` low 32 bits). `si_code` is Haiku's `CLD_EXITED` (60),
+/// `CLD_KILLED` (61) or `CLD_DUMPED` (62); `si_status` carries the exit code or signal number
+/// directly. Returns `None` when `si_pid <= 0`.
+pub fn std.sys.decode_waitid_siginfo_solace(info: std.sys.WaitSigInfo) -> Option<std.sys.WaitIdInfo> {
+    let pid: i32 = info.word3;
+    if pid <= 0i32 {
+        return Option.None
+    };
+    let code: i32 = info.errno_val;
+    let raw_status: i32 = (info.tail[0] & 0xffff_ffffu64).to_u32().to_i32();
+    let exit: std.sys.Exit = if code == std.sys.CLD_EXITED {
+        std.sys.Exit.Code { code: (raw_status & 255i32).to_u8() }
+    } else if code == std.sys.CLD_KILLED || code == std.sys.CLD_DUMPED {
         if raw_status > 0i32 && raw_status <= 255i32 {
             std.sys.Exit.Signal { number: raw_status.to_u8() }
         } else {
@@ -397,6 +430,9 @@ pub fn std.sys.wait_no_reap(idtype: i32, id: i32, nohang: bool) -> Option<std.sy
         };
         match got {
             std.os.Attempt.Done { .. } => {
+                if std.os.target() is .Solace {
+                    break std.sys.decode_waitid_siginfo_solace(info)
+                };
                 break std.sys.decode_waitid_siginfo(std.os.linux(), info)
             },
             std.os.Attempt.Again => continue,

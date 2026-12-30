@@ -48,7 +48,7 @@ pub shareable service Threads default Threads.Live {
     }
 }
 
-/// Machine provider backed by `pthread_create` (Linux and macOS) and `CreateThread` (Windows).
+/// Machine provider backed by `pthread_create` (Linux, macOS, and Solace) and `CreateThread` (Windows).
 /// Gated by `Cap.Scheduler`.
 pub layer Threads.Live: Threads {
     fn spawn_raw(
@@ -79,8 +79,8 @@ pub struct ThreadId {
 /// Per-spawn configuration for [[Thread.spawn]].
 ///
 /// `name` rejects interior NUL bytes with `IoKind.Invalid` and is applied best-effort on the
-/// child thread, truncated on a UTF-8 boundary to the OS limit (15 bytes on Linux, 63 bytes on
-/// macOS; full UTF-16 on Windows when `SetThreadDescription` is available).
+/// child thread, truncated on a UTF-8 boundary to the OS limit (15 bytes on Linux, 31 bytes on
+/// Solace, 63 bytes on macOS; full UTF-16 on Windows when `SetThreadDescription` is available).
 ///
 /// `stack_bytes: .None` uses the runtime default of 8 MiB. `.Some(0)` and values that overflow
 /// when rounded up to the platform page size (64 KiB on Windows) fail with `IoKind.Invalid`;

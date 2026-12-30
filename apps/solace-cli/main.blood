@@ -1,0 +1,211 @@
+/// `solace-cli`: a small file-report CLI built for both the host Linux target and
+/// `solace-x64` so the two outputs can be compared. For each path argument it
+/// lstat()s the entry, streams regular files through 64 KiB reads to count
+/// lines/words/bytes/max-line, lists directory entries through `getdents64`, and
+/// reports missing paths with the translated errno. It also prints argv, a few
+/// environment values and a monotonic elapsed time.
+///
+/// Usage: `solace-cli PATH...`
+namespace solace_cli
+
+priv fn write_line(s: str) needs { std.sys.Stdio } {
+    let line = s.clone()
+    line.push("\n")
+    let _ = try std.sys.Stdio.write_out(line)
+}
+
+/// Human name for an `S_IFMT` mode mask (POSIX octal `S_IFREG`/`S_IFDIR`/`S_IFLNK`).
+priv fn kind_str(m: u16) -> str {
+    let f: u16 = m & 0xf000u16
+    if f == 0x8000u16 {
+        "file".clone()
+    } else if f == 0x4000u16 {
+        "dir".clone()
+    } else if f == 0xa000u16 {
+        "symlink".clone()
+    } else {
+        "other".clone()
+    }
+}
+
+@derive(Copy)
+priv struct Counts {
+    lines: u64,
+    words: u64,
+    bytes: u64,
+    max_line: u64,
+}
+
+/// Streams `fd` in 64 KiB chunks and counts newline-terminated lines (a final
+/// unterminated line counts as a line at EOF), whitespace-separated words,
+/// bytes, and the longest line's byte length. Returns `(errno, counts)`.
+priv fn count_fd(fd: std.os.Fd) -> (i32, Counts) needs { std.os.Libc } {
+    let c: Counts = Counts { lines: 0u64, words: 0u64, bytes: 0u64, max_line: 0u64 }
+    let buf: [u8; 65536] = [0u8; 65536]
+    let in_word: bool = false
+    let cur_line: u64 = 0u64
+    let err: i32 = 0i32
+    loop {
+        let n: u64 = try {
+            std.os.read(fd, mut buf)?
+        } catch {
+            std.os.Errno { code } => {
+                err = code
+                break
+            },
+        }
+        if n == 0u64 { break }
+        c.bytes = c.bytes + n
+        for i in 0u64..n {
+            let b: u8 = buf[i]
+            if b == '\n' {
+                c.lines = c.lines + 1u64
+                if cur_line > c.max_line { c.max_line = cur_line }
+                cur_line = 0u64
+                in_word = false
+            } else {
+                cur_line = cur_line + 1u64
+                if b == ' ' || b == '\t' || b == '\r' {
+                    in_word = false
+                } else if !in_word {
+                    c.words = c.words + 1u64
+                    in_word = true
+                }
+            }
+        }
+    }
+    if cur_line > 0u64 { c.lines = c.lines + 1u64 }
+    if cur_line > c.max_line { c.max_line = cur_line }
+    (err, c)
+}
+
+/// Opens `path` read-only, counts it, prints one `count` line and closes the fd.
+priv fn count_file(path: str) needs { std.os.Libc, std.sys.Stdio } {
+    let fd: std.os.Fd = try {
+        std.os.open(path, std.os.O_RDONLY, 0u32)?
+    } catch {
+        std.os.Errno { code } => {
+            write_line("count ${path} open_errno=${code}")
+            return
+        },
+    }
+    let (err, c): (i32, Counts) = count_fd(fd)
+    std.os.close_quiet(move fd)
+    if err != 0i32 {
+        write_line("count ${path} read_errno=${err}")
+    } else {
+        write_line("count ${path} lines=${c.lines} words=${c.words} bytes=${c.bytes} max_line=${c.max_line}")
+    }
+}
+
+/// Lists directory `path` through `std.os.getdents64` (Linux-tagged std path on
+/// both targets; the Solace shim packs dirent64 records from `_kern_read_dir`),
+/// sorts the names, and prints one `entry` line each.
+priv fn list_dir(path: str) needs { std.os.Libc, std.os.FdAtSys, std.sys.Stdio } {
+    let d: std.os.Fd = try {
+        std.os.open(path, std.os.O_RDONLY, 0u32)?
+    } catch {
+        std.os.Errno { code } => {
+            write_line("dir ${path} open_errno=${code}")
+            return
+        },
+    }
+    let buf: [u8; 4096] = [0u8; 4096]
+    let names: Vec<str> = []
+    loop {
+        let raw: i32 = d.borrow().raw_fd()
+        let n: i64 = try {
+            provide { std.os.FdAtSys } { std.os.getdents64(raw, mut buf)? }
+        } catch {
+            std.os.Errno { code } => {
+                std.os.close_quiet(move d)
+                write_line("dir ${path} getdents_errno=${code}")
+                return
+            },
+        }
+        if n <= 0i64 { break }
+        let total: u64 = n.to_u64()
+        let at: u64 = 0u64
+        while at + 19u64 <= total {
+            let reclen: u64 = buf[at + 16u64].to_u64() | (buf[at + 17u64].to_u64() << 8u64)
+            if reclen == 0u64 || at + reclen > total { break }
+            let nlen: u64 = 0u64
+            while nlen < reclen - 19u64 && buf[at + 19u64 + nlen] != 0u8 {
+                nlen = nlen + 1u64
+            }
+            let out = std.bytes.Bytes.with_capacity(nlen)
+            for k in 0u64..nlen {
+                out.push_scalar(buf[at + 19u64 + k].to_u32())
+            }
+            let name: str = try {
+                out.into_str()?
+            } catch {
+                std.Malformed { .. } => "?".clone(),
+            }
+            names.push(name)
+            at = at + reclen
+        }
+    }
+    std.os.close_quiet(move d)
+    names.sort_by(|a: str, b: str| -> std.Ordering { std.text.cmp(a, b) })
+    write_line("dir ${path} entries=${names.len()}")
+    for i in 0u64..names.len() {
+        write_line("entry ${names[i]}")
+    }
+}
+
+/// lstat()s `path`: prints its kind/size/mode, then counts regular files or
+/// lists directories. Missing paths print the translated errno.
+priv fn report_path(path: str) needs { std.os.Libc, std.os.FdAtSys, std.sys.FsSys, std.sys.Stdio } {
+    let st: std.sys.CStat = std.sys.zero_stat()
+    let code: i32 = std.os.lstat_code(path, mut st)
+    if code != 0i32 {
+        write_line("stat ${path} errno=${code}")
+        return
+    }
+    let mode: u16 = std.sys.stat_mode(st)
+    let size: i64 = std.sys.stat_size(st)
+    let kind: str = kind_str(mode)
+    write_line("stat ${path} kind=${kind} size=${size} mode=${mode.to_u64()}")
+    if kind == "file" {
+        count_file(path)
+    } else if kind == "dir" {
+        list_dir(path)
+    }
+}
+
+/// Prints whether `name` is present in the environment and its byte length.
+priv fn env_line(name: str) needs { std.sys.Env, std.sys.Stdio } {
+    let v: str = try {
+        std.os.env(name)?
+    } catch {
+        std.NotFound => {
+            write_line("env ${name}=missing")
+            return
+        },
+    }
+    write_line("env ${name}=present len=${v.len}")
+}
+
+priv fn run(args: Vec<str>) -> u8 needs { std.os.Libc, std.os.FdAtSys, std.sys.FsSys, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let t: std.time.Timer = std.time.Timer.start()
+    write_line("solace-cli args=${args.len()}")
+    for i in 0u64..args.len() {
+        write_line("arg${i}=${args[i]}")
+    }
+    env_line("PATH")
+    env_line("HOME")
+    env_line("TMPDIR")
+    for i in 0u64..args.len() {
+        report_path(args[i])
+    }
+    write_line("clock elapsed_ms=${t.elapsed_ms()}")
+    0u8
+}
+
+pub fn main() -> u8 {
+    let args: Vec<str> = provide { std.sys.SystemEnv } { std.os.args() }
+    provide { std.os.Libc, std.os.FdAtSys, std.sys.FsSys, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemStdio } {
+        run(args)
+    }
+}

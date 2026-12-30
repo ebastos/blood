@@ -28,6 +28,7 @@ The compiler reads every target from `TARGET_PROFILES` in
 | `watchos-arm64` | `arm64-apple-watchos26.0` | `staticlib`, `ir` | Cross-compile on macOS (Xcode SDK; 26.0+ only) |
 | `watchos-sim-arm64` | `arm64-apple-watchos10.4-simulator` | `staticlib`, `ir` | Cross-compile on macOS (Xcode SDK) |
 | `android-arm64` | `aarch64-unknown-linux-android28` | `exe`, `cdylib`, `dylib`, `ir` | Cross-compile (Android NDK API 28+, no `staticlib`) |
+| `solace-x64` | `x86_64-unknown-solace` | `exe`, `ir` | Experimental (Solace/Haiku ELF, `libroot.so`, emulated TLS; use `ffi.solace` with `libs: ["root"]`, a runtime shim, and `BLOOD_SOLACE_LIBROOT` pointing at a directory holding `libroot.so`) |
 
 ## Other accepted spellings
 

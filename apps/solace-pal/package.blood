@@ -1,0 +1,15 @@
+/// B2 PAL smoke test for `solace-x64` (see `docs/design/blood-b2-pal.md` in the
+/// Solace tree). `solace_abi.c` forwards `#include "../../std/rt/solace/solace_abi.c"`
+/// until solace-rt auto-links.
+Package {
+    name: "solace_pal"
+    src: "."
+    entry: "solace_pal.main"
+    ffi: Ffi {
+        symbols: ["solace_thread_body", "solace_run_tls_threads", "solace_run_park_stress", "solace_thread_report", "solace_yield_now", "solace_sig_handler", "solace_sig_mark", "solace_sig_count", "solace_sig_last", "raise", "pipe", "sigaction"]
+        solace: Link {
+            c_sources: ["solace_abi.c", "tls_test.c", "park_stress.c", "pal_hooks.c"]
+            libs: ["root"]
+        }
+    }
+}

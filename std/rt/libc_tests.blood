@@ -178,7 +178,7 @@ test "rv_ensure_table and malloc_trim_fp park contenders until initializer wakes
 }
 
 test "rt_dlsym_optional drains dlerror on miss and resolves present symbols" {
-    if std.os.target_os() >= 2 {
+    if (std.os.target_os() == 2 || std.os.target_os() == 3) {
         assert rt_dlsym_optional(0, "free") == 0
         return
     }
@@ -347,4 +347,44 @@ namespace std.sys
 /// Verifies `uring_try_setup` returns `-ENOSYS` before touching `params_addr` when gated off.
 priv fn std.assert_linux_uring_gate_off() {
     assert uring_try_setup(0, 1, 0) == -std.os.ENOSYS
+}
+
+namespace std.rt;
+
+/// Verifies the Haiku `status_t` → POSIX `errno` table [[rt_haiku_status_to_errno]] answers:
+/// non-negative values pass through, the `B_POSIX_ERROR_BASE` block rows Haiku's
+/// `headers/posix/errno.h` defines keep their Linux numbers, the named `B_*` statuses from
+/// `headers/os/support/Errors.h` map to the errno std compares against, and an unlisted
+/// negative status falls back to `EIO`.
+test "rt_haiku_status_to_errno_table" {
+    // Non-negative statuses pass through (an errno libroot never wrote is left alone).
+    assert rt_haiku_status_to_errno(0i32) == 0i32
+    assert rt_haiku_status_to_errno(2i32) == 2i32
+
+    // B_POSIX_ERROR_BASE + n (0x80007000): Haiku's offsets, Linux's numbers.
+    assert rt_haiku_status_to_errno(-2147454976i32) == std.os.ENOMEM
+    assert rt_haiku_status_to_errno(-2147454975i32) == 7i32  // E2BIG, unnamed in std.os
+    assert rt_haiku_status_to_errno(-2147454967i32) == std.os.ENOSYS
+    assert rt_haiku_status_to_errno(-2147454966i32) == std.os.ENOTTY
+    assert rt_haiku_status_to_errno(-2147454959i32) == std.os.ERANGE
+    assert rt_haiku_status_to_errno(-2147454932i32) == std.os.ENOTSOCK
+
+    // The named B_* statuses (`headers/os/support/Errors.h`).
+    assert rt_haiku_status_to_errno(-2147483648i32) == std.os.ENOMEM  // B_NO_MEMORY
+    assert rt_haiku_status_to_errno(-2147483647i32) == std.os.EIO  // B_IO_ERROR
+    assert rt_haiku_status_to_errno(-2147483646i32) == std.os.EACCES  // B_PERMISSION_DENIED
+    assert rt_haiku_status_to_errno(-2147483643i32) == std.os.EINVAL  // B_BAD_VALUE
+    assert rt_haiku_status_to_errno(-2147483638i32) == std.os.EINTR  // B_INTERRUPTED
+    assert rt_haiku_status_to_errno(-2147483637i32) == std.os.EAGAIN  // B_WOULD_BLOCK
+    assert rt_haiku_status_to_errno(-2147483633i32) == std.os.EPERM  // B_NOT_ALLOWED
+    // B_STORAGE_ERROR_BASE + n (0x80006000): the file errors.
+    assert rt_haiku_status_to_errno(-2147459072i32) == std.os.EBADF  // B_FILE_ERROR
+    assert rt_haiku_status_to_errno(-2147459070i32) == std.os.EEXIST  // B_FILE_EXISTS
+    assert rt_haiku_status_to_errno(-2147459069i32) == std.os.ENOENT  // B_ENTRY_NOT_FOUND
+    assert rt_haiku_status_to_errno(-2147459067i32) == std.os.ENOTDIR  // B_NOT_A_DIRECTORY
+    assert rt_haiku_status_to_errno(-2147459063i32) == std.os.EISDIR  // B_IS_A_DIRECTORY
+    assert rt_haiku_status_to_errno(-2147459059i32) == std.os.EPIPE  // B_BUSTED_PIPE
+
+    // A BeOS-only status with no POSIX counterpart answers EIO.
+    assert rt_haiku_status_to_errno(-2147475455i32) == std.os.EIO  // B_MEDIA_ERROR_BASE
 }

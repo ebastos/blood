@@ -9,12 +9,12 @@
 /// `current_euid`/`current_egid` return `None`.
 namespace std.os;
 
-/// `AF_UNIX` on macOS and Linux (`1`), matching `std.os.AF_INET`.
-pub const std.os.AF_UNIX: i32 = 1;
+/// `AF_UNIX` (`AF_LOCAL`): `1` on macOS and Linux, `9` on Solace (`AF_INET` is `1` on Solace).
+pub const std.os.AF_UNIX: i32 = match std.os.target() { .Solace => 9i32, _ => 1i32 };
 
 /// Longest pathname a Unix-domain `sockaddr_un` carries with its trailing NUL: `107` on Linux
 /// (`sun_path[108]`) and `103` on macOS (`sun_path[104]`); `0` on unsupported targets.
-pub const std.os.UNIX_PATH_MAX: u64 = match std.os.target() { .Linux => 107, .MacOs => 103, .Windows | .Wasm => 0 };
+pub const std.os.UNIX_PATH_MAX: u64 = match std.os.target() { .Linux => 107, .MacOs => 103, .Solace => 125, .Windows | .Wasm => 0 };
 
 /// Linux `SO_PEERCRED` (`<sys/socket.h>`): the kernel's `struct ucred` peer credentials.
 priv const UNIX_SO_PEERCRED: i32 = 17;
@@ -64,14 +64,14 @@ pub fn std.os.UnixPeer.gid(peer: std.os.UnixPeer) -> u32 {
     peer.gid
 }
 
-/// One Unix-domain address as the kernel reads it: `sockaddr_un` bytes in a Linux-sized
-/// 110-byte buffer. Darwin fills its 106-byte `sun_len` + `sun_family` + `sun_path[104]` prefix
-/// and passes that shorter length; Linux fills `sun_family` at 0 and `sun_path` at 2. Passed by
-/// pointer to `bind`/`connect` with the exact address length.
+/// One Unix-domain address as the kernel reads it: `sockaddr_un` bytes in a 128-byte buffer
+/// sized for Solace (`sun_len` + `sun_family` + `sun_path[126]`). Darwin fills its 106-byte prefix
+/// (`sun_path[104]`) and Linux fills `sun_family` at 0 and `sun_path[108]` at 2; every call passes
+/// the exact address length to `bind`/`connect`.
 @derive(Copy)
 @repr(C)
 priv struct UnixAddress {
-    priv bytes: [u8; 110],
+    priv bytes: [u8; 128],
 }
 
 /// Output slot for POSIX `socketpair(2)` (`int sv[2]`). Both descriptors are bidirectional.
@@ -88,11 +88,11 @@ priv struct UnixFdPair {
 /// directory descriptor, `geteuid`/`getegid` report effective process identity, and Darwin's
 /// `getpeereid` reports the peer uid/gid. POSIX-only: every caller returns before touching the
 /// service on Windows and Wasm.
-@target(os: "linux", os: "macos")
+@target(os: "linux", os: "macos", os: "solace")
 priv shareable extern service UnixSys {
-    fn bind_unix(fd: i32, addr: UnixAddress, len: u32) -> i32 fails { std.os.Errno } = "bind";
-    fn connect_unix(fd: i32, addr: UnixAddress, len: u32) -> i32 fails { std.os.Errno } = "connect";
-    fn socketpair_unix(domain: i32, kind: i32, protocol: i32, mut fds: UnixFdPair) -> i32 fails { std.os.Errno } = "socketpair";
+    @target(os: "linux", os: "macos") fn bind_unix(fd: i32, addr: UnixAddress, len: u32) -> i32 fails { std.os.Errno } = "bind";
+    @target(os: "linux", os: "macos") fn connect_unix(fd: i32, addr: UnixAddress, len: u32) -> i32 fails { std.os.Errno } = "connect";
+    @target(os: "linux", os: "macos") fn socketpair_unix(domain: i32, kind: i32, protocol: i32, mut fds: UnixFdPair) -> i32 fails { std.os.Errno } = "socketpair";
     fn fchmodat_unix(dirfd: i32, name: str, mode: u32, flags: i32) -> i32 fails { std.os.Errno } = "fchmodat";
     fn geteuid() -> u32 = "geteuid";
     fn getegid() -> u32 = "getegid";
@@ -122,8 +122,8 @@ priv fn unix_path_ok(path: str) fails { std.os.Errno } {
 
 /// The kernel address for `path`, already validated by [[unix_path_ok]].
 priv fn unix_address_of(path: str) -> UnixAddress {
-    let addr: UnixAddress = UnixAddress { bytes: [0; 110] }
-    if std.os.target() is .MacOs {
+    let addr: UnixAddress = UnixAddress { bytes: [0; 128] }
+    if std.os.target() is .MacOs | .Solace {
         addr.bytes[0] = (3 + path.len).to_u8()
         addr.bytes[1] = std.os.AF_UNIX.to_u8()
     } else {
@@ -175,7 +175,7 @@ priv fn unix_bind_raw(raw: i32, addr: UnixAddress, len: u32) needs { std.os.Libc
 
 /// `fchmodat(2)` on `name` relative to `dirfd` with `flags`, retrying `EINTR`.
 priv fn unix_fchmodat_raw(dirfd: i32, name: str, mode: u32, flags: i32) needs { std.os.Libc } fails { std.os.Errno } {
-    if !(std.os.target() is .Linux | .MacOs) { fail std.os.Errno { code: std.os.ENOSYS } }
+    if !(std.os.target() is .Linux | .MacOs | .Solace) { fail std.os.Errno { code: std.os.ENOSYS } }
     provide { UnixSys } {
         let _ = retry_eintr<i32>({ => try UnixSys.fchmodat_unix(dirfd, name, mode, flags) })?
     }
@@ -710,7 +710,7 @@ pub fn std.os.unix_peer(fd: std.os.Fd) -> std.os.UnixPeer needs { std.os.Libc } 
 /// specifies never fails), or `None` on Windows and Wasm. Returns `Option<u32>` instead of `0` on
 /// unsupported targets so callers cannot mistake Windows or Wasm for `root` (`uid 0`).
 pub fn std.os.current_euid() -> Option<u32> {
-    if std.os.target() is .Linux | .MacOs {
+    if std.os.target() is .Linux | .MacOs | .Solace {
         .Some(provide { UnixSys } { UnixSys.geteuid() })
     } else {
         .None
@@ -721,7 +721,7 @@ pub fn std.os.current_euid() -> Option<u32> {
 /// specifies never fails), or `None` on Windows and Wasm. Returns `Option<u32>` instead of `0` on
 /// unsupported targets so callers cannot mistake Windows or Wasm for `root` (`gid 0`).
 pub fn std.os.current_egid() -> Option<u32> {
-    if std.os.target() is .Linux | .MacOs {
+    if std.os.target() is .Linux | .MacOs | .Solace {
         .Some(provide { UnixSys } { UnixSys.getegid() })
     } else {
         .None

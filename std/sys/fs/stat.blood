@@ -53,6 +53,9 @@ pub fn std.sys.stat_layout() -> std.sys.StatLayout {
     if std.os.linux() {
         return std.sys.linux_stat_layout(std.os.host_cpu());
     };
+    if std.os.target() is .Solace {
+        return std.sys.solace_stat_layout()
+    };
     if std.os.target() is .Wasm {
         return std.sys.wasi_stat_layout()
     }
@@ -95,6 +98,16 @@ pub fn std.sys.linux_stat_layout(arch: std.os.CpuArch) -> std.sys.StatLayout {
     }
 }
 
+/// Solace (Haiku-derived) 128-byte `struct stat` in words (`headers/posix/sys/stat.h`):
+/// `st_dev` i32@0, `st_ino` i64@8, `st_mode` u32@16, `st_nlink` i32@20, `st_uid`@24, `st_gid`@28,
+/// `st_size`@32, `st_rdev` i32@40, `st_blksize`@44, atim@48, mtim@64, ctim@80, crtim@96,
+/// `st_type` u32@112, `st_blocks`@120. Words: mode word 2 low / nlink word 2 high, uid word 3
+/// low / gid word 3 high, rdev word 5 low, birth time at word 12. `S_IF*` mode bits are POSIX
+/// octal values identical to Linux (`S_IFMT` 0o170000), so mode decoding is unchanged.
+pub fn std.sys.solace_stat_layout() -> std.sys.StatLayout {
+    std.sys.StatLayout { dev_mask: 0xffffffff, rdev_at: 5, rdev_mask: 0xffffffff, mode_at: 2, mode_shift: 0, nlink_at: 2, nlink_shift: 32, nlink_mask: 0xffffffff, size_at: 4, blocks_at: 15, atime_at: 6, mtime_at: 8, ctime_at: 10, ino_at: 1, uid_at: 3, uid_shift: 0, gid_at: 3, gid_shift: 32, flags_at: 0, flags_shift: 0, birth_at: Option.Some(12u64) }
+}
+
 /// A `struct dirent` record: Darwin's 1048-byte layout, which also holds Linux's 280-byte one.
 /// `rest` starts at byte 8; [[std.sys.entry_type]] reads `d_type` at the build target's offset.
 @derive(Copy)
@@ -118,7 +131,10 @@ pub struct std.sys.DirentLayout {
 
 /// Chosen per target, in the shape of `std.sys.stat_layout`.
 pub fn std.sys.dirent_layout() -> std.sys.DirentLayout {
-    if std.os.linux() {
+    // Solace: directory iteration goes through the runtime shim's `syscall(SYS_getdents64)`
+    // stand-in, which packs Linux `dirent64` records from `_kern_read_dir` (Haiku's own
+    // `struct dirent` has no `d_type`), so the Linux layout decodes them.
+    if std.os.linux() || std.os.solace() {
         std.sys.DirentLayout { rec_at: 16, namlen_at: Option.None, type_at: 18, name_at: 19 }
     } else {
         std.sys.DirentLayout { rec_at: 16, namlen_at: Option.Some(18), type_at: 20, name_at: 21 }
@@ -300,7 +316,7 @@ pub fn std.sys.stat_blocks(st: std.sys.CStat) -> i64 {
 
 /// The `st_flags` of `st`: `u32` at byte 116 on Darwin, `0` on Linux and WASM.
 pub fn std.sys.stat_flags(st: std.sys.CStat) -> u32 {
-    if std.os.target() is .Linux | .Wasm { return 0 }
+    if std.os.target() is .Linux | .Wasm | .Solace { return 0 }
     let n: std.sys.StatLayout = std.sys.stat_layout();
     ((st.words[n.flags_at].to_u64() >> n.flags_shift) & 0xffffffffu64).to_u32()
 }
@@ -551,8 +567,9 @@ priv const CWD_MAX_CAP: u64 = 65536u64;
 /// so one build declares one `__errno_location` / `__error`.
 /// hand: reuse std.rt.rt_posix_errno from std/rt/libc.blood once it is exposed outside namespace std.rt
 priv shareable extern service std.sys.CwdErrnoSys {
-    /// `int *__errno_location(void)`: this thread's `errno` on Linux.
-    @target(os = "linux") fn errno_location() -> Option<std.ffi.Ptr<i32>> = "__errno_location";
+    /// `int *__errno_location(void)`: this thread's `errno` on Linux and (via the Solace
+    /// runtime shim's `_errnop` alias) on Solace.
+    @target(os = "linux", os = "solace") fn errno_location() -> Option<std.ffi.Ptr<i32>> = "__errno_location";
     /// `int *__error(void)`: this thread's `errno` on Darwin.
     @target(os = "macos") fn darwin_error() -> Option<std.ffi.Ptr<i32>> = "__error";
 }
@@ -562,7 +579,7 @@ priv fn cwd_load_u8(base: u64, off: u64) -> u8 = @intrinsic("rt_load_u8");
 
 /// The host's thread-local `errno` cell, or `0` on a target that states none.
 priv fn cwd_errno_cell() -> u64 {
-    let cell: Option<std.ffi.Ptr<i32>> = if std.os.linux() {
+    let cell: Option<std.ffi.Ptr<i32>> = if std.os.linux() || std.os.solace() {
         provide { std.sys.CwdErrnoSys } { std.sys.CwdErrnoSys.errno_location() }
     } else if std.os.target() is .MacOs {
         provide { std.sys.CwdErrnoSys } { std.sys.CwdErrnoSys.darwin_error() }

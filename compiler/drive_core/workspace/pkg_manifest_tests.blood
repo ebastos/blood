@@ -3421,8 +3421,9 @@ test "pkg_ffi_counts deduplicates across OS sections, ungranted external c_sourc
         common: LinkSpec { c_sources: ["shared.c"], libs: ["m"] }
         macos: LinkSpec { c_sources: ["host.c"], libs: ["m"] }
         linux: LinkSpec { c_sources: ["host.c"], libs: [] }
+        solace: LinkSpec { c_sources: ["solace.c"], libs: ["root"] }
     }
-    assert pkg_ffi_counts(multi.clone()) == (2u64, 1u64) && pkg_ffi_summary(multi) == "ffi (2 c_sources, 1 lib)"
+    assert pkg_ffi_counts(multi.clone()) == (3u64, 2u64) && pkg_ffi_summary(multi) == "ffi (3 c_sources, 2 libs)"
     let single = FfiSpec { linux: LinkSpec { c_sources: ["only.c"], libs: ["a", "b"] } }
     assert pkg_ffi_summary(single) == "ffi (1 c_source, 2 libs)"
 

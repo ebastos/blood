@@ -632,3 +632,10 @@ test "thread_join traps with TRAP_DEADLOCK on self-join after THREAD_DONE_OFF is
         })
     }
 }
+
+test "Solace thread PAL constants pin stack-min key and name limit" {
+    assert THREAD_SOLACE_SC_STACK_MIN == 47i32
+    assert THREAD_SOLACE_NAME_MAX == 31u64
+    assert std.rt.rt_haiku_status_to_errno(-2147483643i32) == std.os.EINVAL
+    assert std.rt.rt_haiku_status_to_errno(-2147483637i32) == std.os.EAGAIN
+}

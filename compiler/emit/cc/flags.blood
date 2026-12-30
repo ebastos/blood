@@ -161,6 +161,10 @@ priv fn target_forward_flags(p: compiler.TargetProfile) -> Vec<str> {
     if p.is_windows() { out.push(WINDOWS_UCRT_FLAG.clone()) }
     for f in REPRO_COMP_DIR_FLAGS { out.push(f.clone()) }
     if p.is_coff() { out.push(COFF_ZERO_TIMESTAMP_FLAG.clone()) }
+    // Solace's runtime_loader has no TPOFF/local-exec TLS support, and LLD relaxes
+    // general-dynamic TLS in an executable to local-exec. Lower thread-locals through
+    // emulated TLS (`__emutls_get_address`, supplied by the Solace runtime shim) instead.
+    if p.os is compiler.TargetOsKind.Solace { out.push("-femulated-tls") }
     out
 }
 

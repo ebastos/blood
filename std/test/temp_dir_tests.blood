@@ -31,7 +31,7 @@ test "TempDir.new creates a unique canonical directory under the resolved TMPDIR
         // Scratch directories in shared /tmp must be private (0o700 = 448), never world-readable.
         let assert .Ok(st) = try std.sys.Fs.lstat(pa)
         assert st.kind is .Dir
-        if std.os.target_os() < 2u8 { assert (st.mode & 511u16) == 448u16 }
+        if std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8 { assert (st.mode & 511u16) == 448u16 }
         assert std.path.is_abs_in(std.path.host_flavor(), pa)
         assert pa.starts_with(root)
         let assert .Some(leaf) = std.path.file_name_view_in(std.path.host_flavor(), pa)
@@ -209,7 +209,7 @@ test "TempDir.close treats an already removed directory as done and refuses a pa
 }
 
 test "TempDir.close refuses a directory swapped for a symlink and leaves the link target untouched" {
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return }
     provide { std.sys.SystemFs, std.sys.SystemEnv, TempDirLinkSys } {
         let outer: std.r#test.TempDir = std.r#test.TempDir.with_prefix("guard")?
         let root: str = std.r#test.TempDir.keep(move outer)
@@ -411,7 +411,7 @@ priv fn adopt_is_denied(candidate: str, root: str) -> bool needs { std.sys.Fs } 
 }
 
 test "tempdir_adopt refuses a link standing at the name and leaves the link and its target intact" {
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return }
     provide { std.sys.SystemFs, std.sys.SystemEnv, TempDirAdoptLinkSys } {
         let outer: TempDir = TempDir.with_prefix("adopt_link")?
         let root: str = TempDir.keep(move outer)
@@ -438,7 +438,7 @@ test "tempdir_adopt refuses a link standing at the name and leaves the link and 
 }
 
 test "tempdir_adopt refuses a path reached through an ancestor link and deletes nothing under it" {
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return }
     provide { std.sys.SystemFs, std.sys.SystemEnv, TempDirAdoptLinkSys } {
         let outer: TempDir = TempDir.with_prefix("adopt_anc")?
         let root: str = TempDir.keep(move outer)

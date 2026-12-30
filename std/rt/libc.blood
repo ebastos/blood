@@ -35,34 +35,34 @@ pub enum std.rt.CStrPtr {
 pub shareable extern service std.rt.RtSys {
     priv fn strlen(p: std.rt.CStrPtr) -> u64 = "strlen";
     /// Reads clock `clock` into `ts`, returning 0 on success.
-    @target(os: "linux", os: "macos") fn clock_gettime(clock: i32, mut ts: std.os.Timespec) -> i32 = "clock_gettime";
+    @target(os: "linux", os: "macos", os: "solace") fn clock_gettime(clock: i32, mut ts: std.os.Timespec) -> i32 = "clock_gettime";
     /// Reads Darwin clock `clock` directly in nanoseconds (returns `0` on failure), avoiding
     /// `Timespec` conversion and providing native tick resolution on `CLOCK_UPTIME_RAW`.
     @target(os: "macos") priv fn clock_gettime_nsec_np(clock: i32) -> u64 = "clock_gettime_nsec_np";
     /// `bytes` bytes aligned to `align`, at `mem`, returning 0 on success. Buffer blocks carry
     /// 64-byte-aligned items, so the block's own base has to be 64-byte aligned and `malloc`,
     /// which promises 16, is not enough.
-    @target(os: "linux", os: "macos", os: "wasm") fn posix_memalign(mut mem: u64, align: u64, bytes: u64) -> i32 = "posix_memalign";
+    @target(os: "linux", os: "macos", os: "wasm", os: "solace") fn posix_memalign(mut mem: u64, align: u64, bytes: u64) -> i32 = "posix_memalign";
     /// The `malloc` block at `p` resized to `bytes`, its bytes kept up to the shorter of the two,
     /// or zero (and `p` untouched) when the host refuses. A large block may move by remapping its
     /// pages instead of copying them; only [[buf_resize]] calls it.
-    @target(os: "linux", os: "macos", os: "wasm") priv fn realloc(p: u64, bytes: u64) -> u64 = "realloc";
+    @target(os: "linux", os: "macos", os: "wasm", os: "solace") priv fn realloc(p: u64, bytes: u64) -> u64 = "realloc";
     /// `count` items of `size` bytes the host has zeroed, or zero when it refuses. A large fresh
     /// block comes back from pages the host never wrote, so it costs no fill; only
     /// [[buf_alloc_zeroed_buf]] calls it.
-    @target(os: "linux", os: "macos", os: "wasm") priv fn calloc(count: u64, size: u64) -> u64 = "calloc";
+    @target(os: "linux", os: "macos", os: "wasm", os: "solace") priv fn calloc(count: u64, size: u64) -> u64 = "calloc";
     /// `bytes` bytes at `hint` (0: the host chooses) with `prot` protection and `flags`
     /// mapping, or every address bit set when the host refuses. `fd` backs the mapping,
     /// or -1 for an anonymous one. Used by the file mappings below and sibling `std` runtime
     /// helpers (`std/rt/` and `std/hot/rt.blood`).
-    @target(os: "linux", os: "macos") priv fn mmap(hint: u64, bytes: u64, prot: i32, flags: i32, fd: i32, off: u64) -> u64 = "mmap";
+    @target(os: "linux", os: "macos", os: "solace") priv fn mmap(hint: u64, bytes: u64, prot: i32, flags: i32, fd: i32, off: u64) -> u64 = "mmap";
     /// `prot` protection over the `bytes` at `addr`, returning 0 on success.
-    @target(os: "linux", os: "macos") priv fn mprotect(addr: u64, bytes: u64, prot: i32) -> i32 = "mprotect";
+    @target(os: "linux", os: "macos", os: "solace") priv fn mprotect(addr: u64, bytes: u64, prot: i32) -> i32 = "mprotect";
     /// Hands the `bytes` at `addr` back to the host, returning 0 on success.
-    @target(os: "linux", os: "macos") priv fn munmap(addr: u64, bytes: u64) -> i32 = "munmap";
+    @target(os: "linux", os: "macos", os: "solace") priv fn munmap(addr: u64, bytes: u64) -> i32 = "munmap";
     /// Tells the host how the `bytes` at `addr` will be used, returning 0 on success; std.rt's
     /// slabs pass `SLAB_MADV_RELEASE` for a whole slab whose pages may go.
-    @target(os: "linux", os: "macos") priv fn madvise(addr: u64, bytes: u64, advice: i32) -> i32 = "madvise";
+    @target(os: "linux", os: "macos", os: "solace") priv fn madvise(addr: u64, bytes: u64, advice: i32) -> i32 = "madvise";
     /// Looks up optional libc symbol `name` in `handle`, returning its address or `0`.
     @target(os: "linux", os: "macos") priv fn dlsym(handle: u64, name: str) -> u64 = "dlsym";
     /// Takes this thread's pending dynamic-linker error message (`0` when there is none), clearing it.
@@ -73,8 +73,9 @@ pub shareable extern service std.rt.RtSys {
     /// Calls Darwin `size_t malloc_zone_pressure_relief(malloc_zone_t *zone, size_t goal)` resolved
     /// via [[dlsym]], so Linux links carry zero undefined Darwin symbol.
     @target(os: "macos") @indirect priv fn call_malloc_zone_pressure_relief(fp: u64, zone: u64, goal: u64) -> u64;
-    /// Thread-local POSIX `errno` pointer on Linux (`__errno_location`).
-    @target(os: "linux") priv fn errno_location() -> Option<std.ffi.Ptr<i32>> = "__errno_location";
+    /// Thread-local POSIX `errno` pointer on Linux (`__errno_location`) and Solace (the runtime
+    /// shim aliases `__errno_location` to libroot's `_errnop`; values are negative Haiku status_t).
+    @target(os: "linux", os: "solace") priv fn errno_location() -> Option<std.ffi.Ptr<i32>> = "__errno_location";
     /// Thread-local POSIX `errno` pointer on macOS (`__error`).
     @target(os: "macos") priv fn darwin_error() -> Option<std.ffi.Ptr<i32>> = "__error";
 }
@@ -89,11 +90,99 @@ pub linear struct std.rt.ReadMap {
     priv bytes: u64,
 }
 
+/// Haiku's `B_POSIX_ERROR_BASE` (`0x80007000`): the negative-`status_t` block whose offsets
+/// are Haiku's own `headers/posix/errno.h` order, one row per POSIX errno.
+priv const HAIKU_POSIX_ERROR_BASE: u32 = 0x80007000u32;
+
+/// The POSIX `errno` (`std.os.E*`, Linux/macos numbers) for `B_POSIX_ERROR_BASE + n`, `0`
+/// where Haiku has no POSIX counterpart (`EFPOS`, `ESIGPARM`). Mirrors the
+/// `@__blood_solace_errno` table the compiler emits into Solace unit runtimes; keep in sync.
+priv const HAIKU_POSIX_ERRNO: [i32; 64] = [
+    12, 7, 10, 35, 27, 31, 23, 19, 37, 38, 25, 6, 29, 3, 0, 0,
+    33, 34, 91, 93, 96, 97, 98, 99, 100, 101, 102, 103, 104, 106, 107, 108,
+    111, 113, 92, 105, 115, 114, 84, 42, 116, 75, 90, 95, 88, 112, 74, 125,
+    89, 122, 43, 72, 61, 67, 63, 60, 95, 71, 62, 26, 61, 131, 130, 94,
+];
+
+/// The POSIX `errno` a raw Haiku `status_t` read from `_errnop` stands for, used by
+/// [[rt_posix_errno]] on Solace (whose libroot reports POSIX failures as negative
+/// `status_t` values, never `-1`-and-positive-errno). `st >= 0` passes through; the
+/// `B_POSIX_ERROR_BASE` block indexes [[HAIKU_POSIX_ERRNO]]; the named `B_*` statuses map
+/// from `headers/os/support/Errors.h`; any other negative status — a BeOS-only error with no
+/// POSIX counterpart — answers `EIO`.
+@overflow(trap)
+pub fn rt_haiku_status_to_errno(st: i32) -> i32 {
+    if st >= 0 {
+        return st
+    };
+    let raw: u32 = st.to_u32();
+    let off: u32 = raw.wrapping_sub(HAIKU_POSIX_ERROR_BASE);
+    if off < 64u32 {
+        let code: i32 = HAIKU_POSIX_ERRNO[off.to_u64()];
+        if code != 0 {
+            return code
+        }
+    };
+    if st == -2147483648i32 {
+        return std.os.ENOMEM
+    } else if st == -2147483647i32 {
+        return std.os.EIO
+    } else if st == -2147483646i32 {
+        return std.os.EACCES
+    } else if st == -2147483643i32 {
+        return std.os.EINVAL
+    } else if st == -2147483639i32 {
+        return std.os.ETIMEDOUT
+    } else if st == -2147483638i32 {
+        return std.os.EINTR
+    } else if st == -2147483637i32 {
+        return std.os.EAGAIN
+    } else if st == -2147483634i32 {
+        return std.os.EBUSY
+    } else if st == -2147483633i32 {
+        return std.os.EPERM
+    } else if st == -2147478783i32 {
+        // B_BAD_ADDRESS: EFAULT (14); std.os names no EFAULT constant yet.
+        return 14i32
+    } else if st == -2147459072i32 {
+        return std.os.EBADF
+    } else if st == -2147459070i32 {
+        return std.os.EEXIST
+    } else if st == -2147459069i32 {
+        return std.os.ENOENT
+    } else if st == -2147459068i32 {
+        return std.os.ENAMETOOLONG
+    } else if st == -2147459067i32 {
+        return std.os.ENOTDIR
+    } else if st == -2147459066i32 {
+        return std.os.ENOTEMPTY
+    } else if st == -2147459065i32 {
+        return std.os.ENOSPC
+    } else if st == -2147459064i32 {
+        return std.os.EROFS
+    } else if st == -2147459063i32 {
+        return std.os.EISDIR
+    } else if st == -2147459062i32 {
+        return std.os.EMFILE
+    } else if st == -2147459061i32 {
+        return std.os.EXDEV
+    } else if st == -2147459060i32 {
+        return std.os.ELOOP
+    } else if st == -2147459059i32 {
+        return std.os.EPIPE
+    } else if st == -2147459058i32 {
+        return std.os.ENOTSUP
+    };
+    std.os.EIO
+}
+
 /// Reads the thread-local POSIX `errno` after a failed `mmap`/`munmap`, falling back to
-/// `fallback` when the host left `errno == 0` or is not POSIX.
+/// `fallback` when the host left `errno == 0` or is not POSIX. On Solace the value is a
+/// negative Haiku `status_t` and [[rt_haiku_status_to_errno]] translates it; on Linux and
+/// macOS a negative `errno` cannot happen, so those keep the old fallback behavior.
 @overflow(trap)
 priv fn rt_posix_errno(fallback: i32) -> i32 {
-    let ptr_opt: Option<std.ffi.Ptr<i32>> = if std.os.target_os() == 0u8 {
+    let ptr_opt: Option<std.ffi.Ptr<i32>> = if std.os.target_os() == 0u8 || std.os.target_os() == 4u8 {
         provide { std.rt.RtSys } { std.rt.RtSys.errno_location() }
     } else if std.os.target_os() == 1u8 {
         provide { std.rt.RtSys } { std.rt.RtSys.darwin_error() }
@@ -108,7 +197,13 @@ priv fn rt_posix_errno(fallback: i32) -> i32 {
             let b2: u32 = rt_load_u8(a, 2u64).to_u32();
             let b3: u32 = rt_load_u8(a, 3u64).to_u32();
             let code: i32 = (b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)).to_i32();
-            if code > 0 { code } else { fallback }
+            if code > 0 {
+                code
+            } else if code < 0 {
+                rt_haiku_status_to_errno(code)
+            } else {
+                fallback
+            }
         },
         Option.None => fallback,
     }
@@ -772,7 +867,7 @@ priv shareable extern service LinuxDlSys {
 /// outside Linux and macOS.
 @cold
 priv fn rt_dlsym_optional(handle: u64, name: str) -> u64 {
-    if std.os.target_os() >= 2 { return 0 }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3 || std.os.target_os() == 4) { return 0 }
     provide { std.rt.RtSys } {
         let fp = std.rt.RtSys.dlsym(handle, name)
         if fp == 0 { let _ = std.rt.RtSys.dlerror() }

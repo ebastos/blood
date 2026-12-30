@@ -278,7 +278,7 @@ test "o_nofollow and o_directory match Darwin, Linux x86-64, and Linux arm64 con
 }
 
 test "std.os.o_nofollow opens a regular file and rejects a symlink with ELOOP" {
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return }
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
         let dir: str = std.os.temp_dir("/tmp", "b2_dns_nofollow")?
         defer { let _ = remove_dir_best_effort(dir) }

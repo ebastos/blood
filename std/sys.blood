@@ -38,7 +38,7 @@ priv shareable extern service std.sys.ZoneSys {
 /// The C call `std.sys.Clock.Live.sleep` makes: `usleep` (a `useconds_t`, so std asks for at
 /// most half a second at a time), `0` or `-1` with `errno` set.
 /// `shareable`: `usleep` is POSIX MT-Safe.
-@target(os: "linux", os: "macos", os: "wasm")
+@target(os: "linux", os: "macos", os: "wasm", os: "solace")
 pub shareable extern service std.sys.SleepSys {
     fn usleep(us: i32) -> i32 = "usleep";
 }

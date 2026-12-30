@@ -358,7 +358,7 @@ test "PoolTasks: forking past workers + 5121 blocked tasks does not run inline o
 }
 
 test "injector ring: trap during growth unlocks, decrements live once, and keeps ring" {
-    if std.os.target_os() >= 2 || std.perf.steps() != 0 { return }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3) || std.perf.steps() != 0 { return }
     let shm_bytes: u64 = POOL_PAGE_BYTES + 4096
     let shm: u64 = provide { std.rt.RtSys } {
         std.rt.RtSys.mmap(0, shm_bytes, std.rt.PROT_READ | std.rt.PROT_WRITE, std.rt.MAP_SHARED | std.rt.MAP_ANON, -1, 0)

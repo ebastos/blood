@@ -433,3 +433,34 @@ test "locked discovery keys ffi-symbols on the supplied image and skips caching 
         assert std.sys.Fs.exists(sym2)?
     }
 }
+
+test "pkg_native_link prepends BLOOD_SOLACE_LIBROOT for Solace and validates absolute paths" {
+    provide { std.os.Libc, std.sys.SystemEnv } {
+        let prev = provide { std.sys.SystemEnv } { std.sys.Env.var("BLOOD_SOLACE_LIBROOT") }
+        defer {
+            match prev {
+                .Some(v) => host_setenv("BLOOD_SOLACE_LIBROOT", v)
+                .None => host_unsetenv("BLOOD_SOLACE_LIBROOT")
+            }
+        }
+        let d = mem_files()
+        pkg_test_put(mut d, "repo/package.blood", "Package { name: \"sol\", ffi: Ffi { symbols: [], solace: Link { libs: [\"root\"] } } }\n")?
+        pkg_test_put(mut d, "repo/main.blood", "namespace sol;\nfn main() { () }\n")?
+
+        host_unsetenv("BLOOD_SOLACE_LIBROOT")
+        assert pkg_native_link(mut d, "repo", "main.blood", "solace-x64")?.lib_dirs.len() == 0
+
+        host_setenv("BLOOD_SOLACE_LIBROOT", "  /opt/solace/lib  ")
+        let r = PkgNativeResolver.new("repo", .None)
+        assert r.resolve(mut d, "main.blood", "solace-x64", false)?.lib_dirs == ["/opt/solace/lib"]
+        // A reused resolver picks up the current env value (not a stale cached lib_dirs).
+        host_setenv("BLOOD_SOLACE_LIBROOT", "/opt/solace/other")
+        assert r.resolve(mut d, "main.blood", "solace-x64", false)?.lib_dirs == ["/opt/solace/other"]
+        // The Solace-only knob does not leak into a Linux link.
+        let lin = r.resolve(mut d, "main.blood", "linux-x64", false)?
+        assert lin.lib_dirs.len() == 0 && lin.libs.len() == 0
+
+        host_setenv("BLOOD_SOLACE_LIBROOT", "relative/lib")
+        assert resolve_refused_with(mut r, mut d, "main.blood", "solace-x64", false, "BLOOD_SOLACE_LIBROOT must be an absolute directory path")
+    }
+}

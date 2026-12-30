@@ -502,17 +502,19 @@ test "a user checkout decides Ordinary and a compiler-trust root decides Tool on
     }
 }
 test "FfiSpec decodes windows link inputs and pkg_native_link selects them only on Windows targets" {
-    let p = pkg_decode("Package {\n  name: \"winapp\"\n  ffi: .Some { value: Ffi {\n    symbols: [\"win_*\"]\n    common: Link { libs: [\"commonlib\"] }\n    macos: Link { frameworks: [\"AppKit\"] }\n    linux: Link { libs: [\"wayland-client\"] }\n    windows: Link { c_sources: [\"win/shell_win.c\"], include_dirs: [\"win\"], c_flags: [\"-DUNICODE\"], libs: [\"user32\", \"gdi32\"], lib_dirs: [\"win/lib\"] }\n  } }\n}\n")?
+    let p = pkg_decode("Package {\n  name: \"winapp\"\n  ffi: .Some { value: Ffi {\n    symbols: [\"win_*\"]\n    common: Link { libs: [\"commonlib\"] }\n    macos: Link { frameworks: [\"AppKit\"] }\n    linux: Link { libs: [\"wayland-client\"] }\n    windows: Link { c_sources: [\"win/shell_win.c\"], include_dirs: [\"win\"], c_flags: [\"-DUNICODE\"], libs: [\"user32\", \"gdi32\"], lib_dirs: [\"win/lib\"] }\n    solace: Link { c_sources: [\"solace/shim.c\"], libs: [\"root\"] }\n  } }\n}\n")?
     let Option.Some(f) = p.ffi else { assert false; return }
     assert f.windows.c_sources == ["win/shell_win.c"]
     assert f.windows.include_dirs == ["win"]
     assert f.windows.c_flags == ["-DUNICODE"]
     assert f.windows.libs == ["user32", "gdi32"]
     assert f.windows.lib_dirs == ["win/lib"]
+    assert f.solace.c_sources == ["solace/shim.c"]
+    assert f.solace.libs == ["root"]
 
     provide { std.os.Libc } {
         let d = mem_files()
-        disk_replace(mut d, "repo/package.blood", std.bytes.of_str("Package {\n  name: \"winapp\"\n  ffi: .Some { value: Ffi {\n    symbols: [\"win_*\"]\n    common: Link { libs: [\"commonlib\"] }\n    macos: Link { frameworks: [\"AppKit\"] }\n    linux: Link { libs: [\"wayland-client\"] }\n    windows: Link { c_sources: [\"win/shell_win.c\"], include_dirs: [\"win\"], libs: [\"user32\", \"gdi32\"] }\n  } }\n}\n"))?
+        disk_replace(mut d, "repo/package.blood", std.bytes.of_str("Package {\n  name: \"winapp\"\n  ffi: .Some { value: Ffi {\n    symbols: [\"win_*\"]\n    common: Link { libs: [\"commonlib\"] }\n    macos: Link { frameworks: [\"AppKit\"] }\n    linux: Link { libs: [\"wayland-client\"] }\n    windows: Link { c_sources: [\"win/shell_win.c\"], include_dirs: [\"win\"], libs: [\"user32\", \"gdi32\"] }\n    solace: Link { c_sources: [\"solace/shim.c\"], libs: [\"root\"] }\n  } }\n}\n"))?
         disk_replace(mut d, "repo/main.blood", std.bytes.of_str("namespace winapp;\nfn main() { () }\n"))?
         let win64 = pkg_native_link(mut d, "repo", "main.blood", "windows-x64")?
         assert win64.libs == ["commonlib", "user32", "gdi32"]
@@ -525,6 +527,8 @@ test "FfiSpec decodes windows link inputs and pkg_native_link selects them only 
         assert lin.libs == ["commonlib", "wayland-client"] && lin.c_sources.len() == 0
         let mac = pkg_native_link(mut d, "repo", "main.blood", "macos-arm64")?
         assert mac.libs == ["commonlib"] && mac.frameworks == ["AppKit"] && mac.c_sources.len() == 0
+        let sol = pkg_native_link(mut d, "repo", "main.blood", "solace-x64")?
+        assert sol.libs == ["commonlib", "root"] && sol.c_sources == ["repo/solace/shim.c"]
     }
 }
 

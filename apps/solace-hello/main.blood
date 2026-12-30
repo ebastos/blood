@@ -1,0 +1,17 @@
+/// B1 smoke test for the `solace-x64` target: print lines through `std.sys.Stdio`
+/// (buffered stdout + allocator/TLS) and exit 0.
+namespace solace_hello
+
+priv fn write_line(s: str) needs { std.sys.Stdio } {
+    let line = s.clone()
+    line.push("\n")
+    let _ = try std.sys.Stdio.write_out(line)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio, std.sys.SystemEnv } {
+        write_line("hello from Blood on Solace")
+        write_line("target_os=${std.os.target_os()} extra_args=${std.os.args().len()}")
+    }
+    0u8
+}

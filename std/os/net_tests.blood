@@ -701,7 +701,7 @@ test "Net.Live.set_nonblocking toggles POSIX O_NONBLOCK" {
 }
 
 test "unwatched std.os.recv handles sockets, errors, and pipe ENOTSOCK fallback" {
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return }
     assert std.rt.atomic_load_at<u64>(std.rt.root_at(std.rt.ROOT_POOL_PAGE), .Acquire) == 0u64
     assert std.rt.cancel_scope_state() == std.rt.CANCEL_SCOPE_NONE
     provide { std.os.Libc, std.sys.ProcSys } {
@@ -744,7 +744,7 @@ test "unwatched std.os.recv handles sockets, errors, and pipe ENOTSOCK fallback"
 }
 
 test "unwatched Net.Live recv_upto, send, send_from, and UDP preserve POSIX parity" {
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return }
     assert std.rt.atomic_load_at<u64>(std.rt.root_at(std.rt.ROOT_POOL_PAGE), .Acquire) == 0u64
     assert std.rt.cancel_scope_state() == std.rt.CANCEL_SCOPE_NONE
     provide { std.os.Libc, std.sys.Net.Live, std.sys.ProcSys } {
@@ -1127,7 +1127,7 @@ test "sockaddr_encode and sockaddr_decode_for round-trip and reject short or cro
 }
 
 test "peer_addr rejects non-IPv4 sockets while recv_from_slice decodes IPv6" {
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return }
     provide { std.os.Libc } {
         let (ua, ub) = std.os.unix_pair()?
         defer std.os.close_quiet(move ua)

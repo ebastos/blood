@@ -981,6 +981,59 @@ pub enum LeasedCaptureResult {
     Failed { submitted: u64, error: std.sys.IoError }
 }
 
+/// Local sentinel path passed to a native test child, or `""` when no sentinel was armed.
+priv fn native_done_path(cmd: std.sys.Command) -> str {
+    let path = ""
+    match cmd.env {
+        .Some(entries) => {
+            let prefix = "${compiler.TEST_DONE_ENV}="
+            for e in entries {
+                if e.starts_with(prefix) {
+                    path = e[prefix.len..e.len].clone()
+                }
+            }
+        }
+        .None => (),
+    }
+    path
+}
+
+/// Rewrites native test commands to run on `BLOOD_TEST_REMOTE` (SSH) when set. The binary is
+/// copied to a unique remote path, run with `LIBRARY_PATH` unset and a remote completion sentinel
+/// path, and the sentinel is copied back to the local path the runner armed before returning the
+/// remote exit status. Unset leaves commands unchanged.
+pub fn remote_test_cmds(move cmds: Vec<std.sys.Command>) -> Vec<std.sys.Command> needs { std.os.Libc } {
+    let remote = blood.drive_core.env_text("BLOOD_TEST_REMOTE").trim()
+    if remote == "" { return move cmds }
+    let pid = std.os.current_pid()
+    let nonce = std.rt.temp_nonce(pid.to_i32(), "solace-remote")
+    let out: Vec<std.sys.Command> = Vec.with_capacity(cmds.len())
+    for i in 0..cmds.len() {
+        let cmd = cmds[i]
+        let remote_bin = "/tmp/blood-remote-${pid}-${nonce}-${i}"
+        let remote_done = "/tmp/blood-remote-done-${pid}-${nonce}-${i}"
+        let local_done = native_done_path(cmd)
+        let remote_cmd = "unset LIBRARY_PATH; BLOOD_TEST_DONE=${remote_done} ${std.os.shell_quote(remote_bin)}"
+        for a in cmd.args {
+            remote_cmd.push(" ")
+            remote_cmd.push(std.os.shell_quote(a))
+        }
+        let script = "scp -q -o BatchMode=yes -o ConnectTimeout=10 ${std.os.shell_quote(cmd.program)} ${std.os.shell_quote(remote)}:${std.os.shell_quote(remote_bin)} || exit 125; ssh -o BatchMode=yes -o ConnectTimeout=10 ${std.os.shell_quote(remote)} ${std.os.shell_quote(remote_cmd)}; rc=$$?"
+        if local_done != "" {
+            script.push("; scp -q -o BatchMode=yes -o ConnectTimeout=10 ${std.os.shell_quote(remote)}:${std.os.shell_quote(remote_done)} ${std.os.shell_quote(local_done)} >/dev/null 2>&1; ssh -o BatchMode=yes -o ConnectTimeout=10 ${std.os.shell_quote(remote)} ${std.os.shell_quote("rm -f ${remote_bin} ${remote_done}")} >/dev/null 2>&1")
+        } else {
+            script.push("; ssh -o BatchMode=yes -o ConnectTimeout=10 ${std.os.shell_quote(remote)} ${std.os.shell_quote("rm -f ${remote_bin}")} >/dev/null 2>&1")
+        }
+        script.push("; exit $$rc")
+        let wrapped = std.sys.command("/bin/sh")
+        std.sys.arg(mut wrapped, "-c")
+        std.sys.arg(mut wrapped, script)
+        if cmd.timeout_ns != 0u64 { std.sys.timeout(mut wrapped, cmd.timeout_ns) }
+        out.push(wrapped)
+    }
+    out
+}
+
 /// Runs `cmds[offset..]` (all commands or at most the acquired lease width) via
 /// `std.sys.run_capture_batch` under a cross-process jobserver lease sized for `gib_per_worker`
 /// GiB/worker. Preserves the caller's `std.sys.Process` effect, skips opening the pool when empty
@@ -1008,10 +1061,11 @@ pub fn run_capture_batch_leased(
         .LeaseWidth => if remaining < width { remaining } else { width }
     }
     let run_width = if take < width { take } else { width }
-    let outcome = if offset == 0 && take == cmds.len() {
-        try std.sys.run_capture_batch(cmds, run_width)
+    let run_cmds = remote_test_cmds(cmds.clone())
+    let outcome = if offset == 0 && take == run_cmds.len() {
+        try std.sys.run_capture_batch(run_cmds, run_width)
     } else {
-        let window: Vec<std.sys.Command> = [cmds[offset + k].clone() for k in 0..take]
+        let window: Vec<std.sys.Command> = [run_cmds[offset + k].clone() for k in 0..take]
         try std.sys.run_capture_batch(window, run_width)
     }
     match move outcome {

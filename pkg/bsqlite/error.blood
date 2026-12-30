@@ -55,7 +55,7 @@ priv fn constraint_kind_of_ext(code: i32) -> Option<ConstraintKind> {
 /// `None` on Windows where disk-quota errors map onto `std.os.ENOSPC`.
 priv fn posix_edquot() -> Option<i32> {
     match std.os.target() {
-        .Linux => .Some(122),
+        .Linux | .Solace => .Some(122),
         .MacOs | .Wasm => .Some(69),
         .Windows => .None,
     }

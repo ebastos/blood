@@ -592,7 +592,7 @@ test "guard ring: cap one recycles and evicts with live bounded" {
 }
 
 test "guard ring: eviction spills to freelist before bumping RING_PUB or releasing FULL" {
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return }
     let page = guard_page_bytes()
     assert GUARD_CTL_BYTES <= 512
     let prot = std.rt.PROT_READ | std.rt.PROT_WRITE
@@ -1099,7 +1099,7 @@ test "guard: warn_once latches each bit once and writes its line" {
 }
 
 test "rt_once_commit_u32 handles commit, sweep, stale trap code, rollback, and uncounted unmap" {
-    if std.os.target_os() >= 2u8 { return () }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return () }
     let shm: u64 = provide { std.rt.RtSys } {
         std.rt.RtSys.mmap(
             0u64, 4096u64, std.rt.PROT_READ | std.rt.PROT_WRITE,

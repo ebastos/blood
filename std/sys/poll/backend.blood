@@ -413,6 +413,83 @@ priv fn poller_of(fd: i32) -> std.sys.Poller {
     }
 }
 
+/// Sentinel `Poller.fd` for Solace's `poll(2)` backend: no kernel queue descriptor exists, and
+/// `system_close` treats this value as a no-op.
+priv const SOLACE_QUEUE_FD: i32 = 1397771841;
+
+/// Solace wake pipe descriptors (`pipe(2)` fills read then write).
+@repr(C)
+priv struct SolacePipeFds {
+    read: i32,
+    write: i32,
+}
+
+@target(os: "solace")
+priv shareable extern service SolaceWakePipeSys {
+    fn pipe(mut fds: SolacePipeFds) -> i32 fails { std.os.Errno } = "pipe";
+}
+
+/// Opens a non-blocking close-on-exec pipe for the Solace wake cell.
+priv fn solace_wake_pair() -> (i32, i32) fails { std.sys.IoError } {
+    let fds: SolacePipeFds = SolacePipeFds { read: -1, write: -1 };
+    let err: Option<i32> = try {
+        provide { SolaceWakePipeSys, std.os.Libc } {
+            SolaceWakePipeSys.pipe(mut fds)?;
+            let _ = std.os.Libc.fcntl(fds.read, std.os.F_SETFL, std.os.O_NONBLOCK)?;
+            let _ = std.os.Libc.fcntl(fds.write, std.os.F_SETFL, std.os.O_NONBLOCK)?;
+            std.sys.close_on_exec(fds.read)?;
+            std.sys.close_on_exec(fds.write)?;
+        };
+        Option<i32>.None
+    } catch {
+        std.os.Errno { code } => Option<i32>.Some { value: code },
+    };
+    if err is .Some { value: code } {
+        provide { std.os.Libc } {
+            std.sys.close_raw(fds.read)
+            std.sys.close_raw(fds.write)
+        }
+        fail std.sys.io_of(code, "")
+    };
+    (fds.read, fds.write)
+}
+
+/// Writes one byte to Solace's non-blocking wake pipe; `EAGAIN` means a wake is already queued.
+pub fn std.sys.solace_trigger_wake(fd: i32) -> bool {
+    if fd < 0 { return false }
+    let byte: [u8; 1] = [1u8]
+    loop {
+        let res: std.Result<i64, i32> = try {
+            let n = provide { std.os.Libc } { std.os.Libc.write(fd, byte)? };
+            std.Result<i64, i32>.Ok { value: n }
+        } catch {
+            std.os.Errno { code } => std.Result<i64, i32>.Err { error: code },
+        };
+        match res {
+            .Ok { value: n } => break n == 1,
+            .Err { error: code } => if code == std.os.EINTR { continue } else { break code == std.os.EAGAIN },
+        }
+    }
+}
+
+/// Drains every queued byte from Solace's wake pipe, answering `true` on `EAGAIN`/EOF.
+pub fn std.sys.solace_drain_wake(fd: i32) -> bool {
+    if fd < 0 { return false }
+    let buf: [u8; 64] = [0u8; 64]
+    loop {
+        let res: std.Result<i64, i32> = try {
+            let n = provide { std.os.Libc } { std.os.Libc.read(fd, mut buf)? };
+            std.Result<i64, i32>.Ok { value: n }
+        } catch {
+            std.os.Errno { code } => std.Result<i64, i32>.Err { error: code },
+        };
+        match res {
+            .Ok { value: n } => if n > 0 { continue } else { break true },
+            .Err { error: code } => if code == std.os.EINTR { continue } else { break code == std.os.EAGAIN },
+        }
+    }
+}
+
 /// The kernel's queue descriptor: `epoll_create1(EPOLL_CLOEXEC)` on Linux, `kqueue()` on Darwin,
 /// retrying `EINTR` a few times.
 priv fn poll_open_raw() -> i32 fails { std.sys.IoError } {
@@ -446,6 +523,8 @@ priv fn poll_open_raw() -> i32 fails { std.sys.IoError } {
                 if got is std.Option.Some { value } { break value } else { continue(tries + 1) }
             }
         }
+    } else if std.os.target() is .Solace {
+        SOLACE_QUEUE_FD
     } else {
         fail std.sys.io_of(std.os.ENOSYS, "")
     }
@@ -689,6 +768,75 @@ priv fn linux_wait(mut p: std.sys.Poller, mut out: std.Vec<std.sys.PollEvent>, t
     out.len()
 }
 
+/// `wait` on a Solace `poll(2)` queue: builds a 64-entry `pollfd` array from `p.regs` plus the
+/// wake pipe, waits once, and translates Haiku `POLL*` bits into `PollEvent`s. `EINTR` returns 0
+/// with `interrupted` set.
+priv fn solace_wait(mut p: std.sys.Poller, mut out: std.Vec<std.sys.PollEvent>, timeout_ns: std.Option<u64>) -> u64 fails { std.sys.IoError } {
+    out.truncate(0);
+    let regs_len: u64 = p.regs.len()
+    let cell: u64 = p.wake_cell
+    let has_wake: bool = cell != 0u64 && wake_cell_kind(cell) == WAKE_KIND_PIPE
+    let wake_fd: i32 = if has_wake { wake_cell_fd(cell) } else { -1 }
+    let total: u64 = regs_len + (if has_wake { 1u64 } else { 0u64 })
+    if total > 64u64 { fail std.sys.io_of(std.os.EMFILE, "") };
+    let batch: std.os.PollBatch64 = std.os.PollBatch64 {
+        items: [std.os.PollFd { fd: 0, events: 0, revents: 0 }; 64],
+    };
+    for i in 0u64..regs_len {
+        let reg = p.regs[i];
+        let events: i16 = (if reg.interest.contains(.Readable) { std.os.POLLIN } else { 0 })
+            | (if reg.interest.contains(.Writable) { std.os.POLLOUT } else { 0 });
+        batch.items[i] = std.os.PollFd { fd: reg.fd, events, revents: 0 };
+    };
+    if has_wake {
+        batch.items[regs_len] = std.os.PollFd { fd: wake_fd, events: std.os.POLLIN, revents: 0 };
+    };
+    let rc: i32 = try {
+        provide { std.os.Libc } {
+            std.os.Libc.poll64(mut batch, std.ffi.CNfds.from_u64(total), std.sys.poll_timeout_ms(timeout_ns))?
+        }
+    } catch {
+        std.os.Errno { code } => if code == std.os.EINTR {
+            p.interrupted = true;
+            p.timed_out_ns = .None;
+            return 0
+        } else {
+            fail std.sys.io_of(code, "")
+        },
+    };
+    p.interrupted = false;
+    p.timed_out_ns = if rc == 0 { poll_served_cap_ns(timeout_ns) } else { .None };
+    if rc <= 0 { return 0 };
+    for i in 0u64..regs_len {
+        let revents: i16 = batch.items[i].revents;
+        if revents == 0 { continue };
+        let reg = p.regs[i];
+        let failed: bool = (revents & (std.os.POLLERR | std.os.POLLNVAL)) != 0;
+        out.push(std.sys.PollEvent {
+            token: reg.token,
+            readable: (revents & (std.os.POLLIN | std.os.POLLHUP | std.os.POLLERR)) != 0,
+            writable: (revents & (std.os.POLLOUT | std.os.POLLERR)) != 0,
+            hangup: (revents & std.os.POLLHUP) != 0,
+            error: failed,
+        });
+    };
+    if has_wake {
+        let wake_rev: i16 = batch.items[regs_len].revents;
+        if wake_rev != 0 {
+            if solace_drain_wake(wake_fd) && wake_consume(cell) {
+                out.push(std.sys.PollEvent {
+                    token: std.sys.Token { raw: wake_cell_token(cell) },
+                    readable: true,
+                    writable: false,
+                    hangup: false,
+                    error: false,
+                });
+            };
+        };
+    };
+    out.len()
+}
+
 /// `kevent64` `flags` bit (`<sys/event.h>`): poll ready events without arming a wait.
 priv const DARWIN_KEVENT_FLAG_IMMEDIATE: u32 = 1
 
@@ -765,6 +913,42 @@ priv fn interest_has_rw(interest: std.sys.Interest) -> bool {
     interest.contains(.Readable) || interest.contains(.Writable)
 }
 
+/// Solace `poll(2)` register: level-triggered only, at most 63 descriptors (plus wake pipe).
+priv fn solace_register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) -> i32 {
+    if interest.contains(.Edge) { return std.os.EINVAL }
+    for i in 0..p.regs.len() {
+        if p.regs[i].fd == fd { return std.os.EEXIST }
+    }
+    if p.regs.len() >= 63u64 { return std.os.EMFILE }
+    p.regs.push(std.sys.PollReg { fd, token, interest, ready: std.sys.ReadySet.empty() });
+    0
+}
+
+/// Solace `poll(2)` modify: replace token/interest for a registered descriptor.
+priv fn solace_modify(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) -> i32 {
+    if interest.contains(.Edge) { return std.os.EINVAL }
+    for i in 0..p.regs.len() {
+        if p.regs[i].fd == fd {
+            let reg = p.regs[i];
+            p.regs[i] = std.sys.PollReg { fd: reg.fd, token, interest, ready: reg.ready };
+            return 0
+        }
+    }
+    std.os.ENOENT
+}
+
+/// Solace `poll(2)` deregister: no-op when absent.
+priv fn solace_deregister(mut p: std.sys.Poller, fd: i32) -> i32 {
+    for i in 0..p.regs.len() {
+        if p.regs[i].fd == fd {
+            let gone: std.sys.PollReg = try { p.regs.remove(i)? } catch { std.NotFound {} => return std.os.ENOENT }
+            let _ = gone
+            return 0
+        }
+    }
+    0
+}
+
 /// A successful add records the original tag and filters. Roll back partial multi-knote adds.
 fn darwin_add(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) -> i32 needs { std.os.KqueueSys } {
     let code = darwin_apply(p.fd, fd, token, interest, std.os.EV_ADD)
@@ -812,6 +996,8 @@ priv fn system_register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, in
         provide { std.os.EpollSys } { linux_ctl(p.fd, p.shape, std.os.EPOLL_CTL_ADD, fd, token, interest) }
     } else if std.os.target() is .MacOs {
         provide { std.os.KqueueSys } { darwin_register(mut p, fd, token, interest) }
+    } else if std.os.target() is .Solace {
+        solace_register(mut p, fd, token, interest)
     } else {
         std.os.ENOSYS
     };
@@ -942,6 +1128,8 @@ priv fn system_modify(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, inte
         provide { std.os.EpollSys } { linux_ctl(p.fd, p.shape, std.os.EPOLL_CTL_MOD, fd, token, interest) }
     } else if std.os.target() is .MacOs {
         provide { std.os.KqueueSys } { darwin_modify(mut p, fd, token, interest) }
+    } else if std.os.target() is .Solace {
+        solace_modify(mut p, fd, token, interest)
     } else {
         std.os.ENOSYS
     };
@@ -963,6 +1151,8 @@ priv fn system_deregister(mut p: std.sys.Poller, fd: i32) fails { std.sys.IoErro
         let removed = provide { std.os.KqueueSys } { darwin_forget(p.fd, fd) }
         if removed == 0 { let _ = p.darwin_regs.remove(fd) }
         removed
+    } else if std.os.target() is .Solace {
+        solace_deregister(mut p, fd)
     } else {
         std.os.ENOSYS
     };
@@ -971,6 +1161,7 @@ priv fn system_deregister(mut p: std.sys.Poller, fd: i32) fails { std.sys.IoErro
 
 /// Closes a system queue's kernel descriptor; a mock queue has none.
 priv fn system_close(fd: i32) fails { std.sys.IoError } {
+    if std.os.target() is .Solace && fd == SOLACE_QUEUE_FD { return };
     if fd >= 0 {
         let failed: std.Option<i32> = provide { std.os.Libc } {
             try {
@@ -1021,7 +1212,7 @@ priv fn poll_timeout_finish(served: Option<u64>, timeout_ns: Option<u64>) -> Opt
 /// One kernel wait on a live system queue. Its kernel services come from [[std.sys.Poll.Live]]'s
 /// `wait`, whose own body must provide them: a layer is charged for the services it answers only
 /// when its body holds a `provide`, so moving that `provide` into a helper would make the layer free.
-priv fn system_wait(mut p: std.sys.Poller, mut out: std.Vec<std.sys.PollEvent>, timeout_ns: std.Option<u64>) -> u64 needs { std.os.EpollSys, std.os.KqueueSys } fails { std.sys.IoError } {
+priv fn system_wait(mut p: std.sys.Poller, mut out: std.Vec<std.sys.PollEvent>, timeout_ns: std.Option<u64>) -> u64 needs { std.os.EpollSys, std.os.KqueueSys, std.os.Libc } fails { std.sys.IoError } {
     poll_clear_wait_status(mut p)
     if std.os.linux() {
         linux_wait(mut p, mut out, timeout_ns)?
@@ -1034,6 +1225,8 @@ priv fn system_wait(mut p: std.sys.Poller, mut out: std.Vec<std.sys.PollEvent>, 
         n
     } else if std.os.target() is .Windows {
         win_poll_wait(mut p, mut out, timeout_ns)?
+    } else if std.os.target() is .Solace {
+        solace_wait(mut p, mut out, timeout_ns)?
     } else {
         fail std.sys.io_of(std.os.ENOSYS, "")
     }
@@ -1079,7 +1272,7 @@ priv fn system_wait_rescued(
     mut p: std.sys.Poller,
     mut out: Vec<std.sys.PollEvent>,
     timeout_ns: Option<u64>,
-) -> u64 needs { std.os.EpollSys, std.os.KqueueSys } fails { std.sys.IoError } {
+) -> u64 needs { std.os.EpollSys, std.os.KqueueSys, std.os.Libc } fails { std.sys.IoError } {
     let state = std.rt.cancel_scope_state()
     if state == std.rt.CANCEL_SCOPE_NONE {
         let mode = poll_unscoped_mode(p.wake_cell, timeout_ns)
@@ -1111,7 +1304,7 @@ priv fn system_wait_cancelled(
     mut p: std.sys.Poller,
     mut out: Vec<std.sys.PollEvent>,
     timeout_ns: Option<u64>,
-) -> u64 needs { std.os.EpollSys, std.os.KqueueSys } fails { std.sys.IoError } {
+) -> u64 needs { std.os.EpollSys, std.os.KqueueSys, std.os.Libc } fails { std.sys.IoError } {
     let s = std.rt.pool_host_wait_slice_ns()
     let cap = if s == 0 { CANCEL_POLL_SLICE_NS } else { std.num.min(CANCEL_POLL_SLICE_NS, s) }
     let n = system_wait(mut p, mut out, poll_cap_ns(timeout_ns, cap))?
@@ -1263,7 +1456,7 @@ priv fn system_wait_loop(
     timeout_ns: Option<u64>,
     mode: PollMode,
     init: PollBudget,
-) -> u64 needs { std.os.EpollSys, std.os.KqueueSys } fails { std.sys.IoError } {
+) -> u64 needs { std.os.EpollSys, std.os.KqueueSys, std.os.Libc } fails { std.sys.IoError } {
     loop (b: PollBudget = init) {
         let s = std.rt.pool_host_wait_slice_ns()
         let wait_ns = poll_step_timeout(poll_budget_left(b), mode, s)
@@ -1439,6 +1632,9 @@ priv fn std.wake_cell_drain(cell: u64) -> bool {
     } else if std.os.target() is .MacOs {
         let kq = wake_cell_fd(cell)
         if kq >= 0 { darwin_drain_wake(kq) } else { true }
+    } else if std.os.target() is .Solace {
+        let fd = wake_cell_fd(cell)
+        if fd >= 0 && wake_cell_kind(cell) == WAKE_KIND_PIPE { solace_drain_wake(fd) } else { true }
     } else if std.os.target() is .Windows {
         let rd = wake_cell_win_read_sock(cell)
         if rd != WAKE_NO_SOCK { win_waker_drain(rd) }

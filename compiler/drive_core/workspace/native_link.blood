@@ -298,6 +298,21 @@ priv fn pkg_link_validate_spec(mut disk: Disk, from: LinkSpec, root: str, dir: s
     (phys_root, phys_dir)
 }
 
+/// `BLOOD_SOLACE_LIBROOT` (trimmed directory holding `libroot.so`) for Solace links, or `None`
+/// when unset/blank. Relative paths are rejected by the resolver.
+priv fn pkg_solace_libroot_dir() -> Option<str> needs { std.os.Libc } {
+    let raw = env_text("BLOOD_SOLACE_LIBROOT").trim()
+    if raw == "" { return .None }
+    .Some(raw.clone())
+}
+
+/// Put the external Solace library directory first so it wins over any package-local `lib/`.
+priv fn pkg_solace_prepend_libroot(mut l: LinkSpec, dir: str) {
+    let old = std.mem.take(mut l.lib_dirs)
+    l.lib_dirs.push(dir.clone())
+    for d in old { l.lib_dirs.push(d.clone()) }
+}
+
 /// The manifest section `os` links beside `ffi.common`. Exhaustive over `TargetOsKind`: Apple app
 /// destinations, Android and WebAssembly have no section of their own.
 priv fn FfiSpec.os_section(ffi: FfiSpec, os: compiler.TargetOsKind) -> Option<view LinkSpec> {
@@ -305,6 +320,7 @@ priv fn FfiSpec.os_section(ffi: FfiSpec, os: compiler.TargetOsKind) -> Option<vi
         .Linux => .Some(ffi.linux)
         .MacOs => .Some(ffi.macos)
         .Windows => .Some(ffi.windows)
+        .Solace => .Some(ffi.solace)
         .Ios | .IosSimulator | .MacCatalyst
         | .Tvos | .TvosSimulator
         | .VisionOs | .VisionOsSimulator
@@ -808,6 +824,10 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
     let gate_tests = !(scope is .Ordinary)
     let parsed_target = try { Target.parse(target)? } catch { TargetInvalid.Unrecognized { text } => fail WorkspaceFault.Malformed { path: r.root.clone(), at: unrecognized_target_message(text) } }
     let os = parsed_target.os()
+    let solace_libroot: Option<str> = if os is .Solace { pkg_solace_libroot_dir() } else { .None }
+    if solace_libroot is .Some(dir) && !dir.starts_with("/") {
+        fail WorkspaceFault.Malformed { path: r.root.clone(), at: "BLOOD_SOLACE_LIBROOT must be an absolute directory path" }
+    }
     if !r.loaded {
         let clean = pkg_root_above(mut disk, pkg_clean(r.root)) ?? pkg_clean(r.root)
         let shape = try { pkg_shape(mut disk, clean)? } catch {
@@ -863,6 +883,7 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
         if os is .Windows && !takes_tests {
             let _ = pkg_win_res_validate_icon(mut disk, r.found[home], r.clean, r.package_cache)?
         }
+        if solace_libroot is .Some(dir) { pkg_solace_prepend_libroot(mut cached, dir) }
         return cached
     }
     let out = LinkSpec {}
@@ -919,6 +940,7 @@ priv fn PkgNativeResolver.resolve_scoped(mut r: PkgNativeResolver, mut disk: Dis
         out.win_res = pkg_win_res_for_home(mut disk, r.found[home], r.clean, r.vouched, r.package_cache)?
     }
     r.by_home.insert(move key, out.clone())
+    if solace_libroot is .Some(dir) { pkg_solace_prepend_libroot(mut out, dir) }
     out
 }
 

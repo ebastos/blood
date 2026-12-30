@@ -1,0 +1,10 @@
+/// Host-Linux twin of `apps/solace-cli` (same `main.blood`, no Solace `Ffi`
+/// section): builds the identical CLI for the host target so its output can be
+/// diffed against the `solace-x64` binary's. Keep the two `main.blood` copies in
+/// sync.
+Package {
+    name: "solace_cli_host"
+    src: "."
+    entry: "solace_cli_host.main"
+    ffi: Ffi {}
+}

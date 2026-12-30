@@ -553,7 +553,7 @@ priv extern service IoTestPipeSys {
 }
 
 priv fn new_io_pipe() -> std.sys.PipePair fails { std.os.Errno } {
-    if std.os.target_os() >= 2u8 { fail std.os.Errno { code: std.os.ENOSYS } }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { fail std.os.Errno { code: std.os.ENOSYS } }
     let fds: std.sys.PipePair = std.sys.PipePair { read: -1, write: -1 }
     let _ = provide { IoTestPipeSys } { IoTestPipeSys.pipe(mut fds)? }
     fds

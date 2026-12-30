@@ -40,7 +40,7 @@ priv struct EnvKnobSpec {
 /// - `BLOOD_MACOSX_SDK` stays listed only because `AppleSdk.MacOsx.env_override()` names it in
 ///   `compiler/codegen/target_profile.blood`; `link_apple.blood` returns `None` for `MacOs`, so it
 ///   is never read and is `.Ignored` instead of busting native verdict caches.
-priv const ENV_KNOB_SPECS: [EnvKnobSpec; 91] = [
+priv const ENV_KNOB_SPECS: [EnvKnobSpec; 93] = [
     EnvKnobSpec { name: "BLOOD_AGENT", verdict: .Ignored },
     EnvKnobSpec { name: "BLOOD_BACKTRACE", verdict: .Native },
     EnvKnobSpec { name: "BLOOD_BUDGET_AUDIT", verdict: .Ignored },
@@ -105,6 +105,7 @@ priv const ENV_KNOB_SPECS: [EnvKnobSpec; 91] = [
     EnvKnobSpec { name: blood.drive_core.UPDATE_RELEASE_URL_ENV, verdict: .Ignored },
     EnvKnobSpec { name: "BLOOD_SEED_BATCH", verdict: .Native },
     EnvKnobSpec { name: "BLOOD_SESSION", verdict: .Ignored },
+    EnvKnobSpec { name: "BLOOD_SOLACE_LIBROOT", verdict: .Native },
     EnvKnobSpec { name: "BLOOD_STD_SNAPSHOT", verdict: .All },
     EnvKnobSpec { name: "BLOOD_STD_STORE", verdict: .Ignored },
     EnvKnobSpec { name: TEST_ALL_REACHING_ENV, verdict: .Ignored },
@@ -114,6 +115,7 @@ priv const ENV_KNOB_SPECS: [EnvKnobSpec; 91] = [
     EnvKnobSpec { name: blood.runner.WS_TEST_LOCKED_IDS_ENV, verdict: .Ignored },
     EnvKnobSpec { name: blood.runner.WS_TEST_LOCKED_STORES_ENV, verdict: .Ignored },
     EnvKnobSpec { name: "BLOOD_TEST_PROFILE", verdict: .Ignored },
+    EnvKnobSpec { name: "BLOOD_TEST_REMOTE", verdict: .Ignored },
     EnvKnobSpec { name: "BLOOD_TEST_STREAK", verdict: .All },
     EnvKnobSpec { name: "BLOOD_TEST_TIMEOUT_MS", verdict: .All },
     EnvKnobSpec { name: "BLOOD_TEST_VM", verdict: .All },

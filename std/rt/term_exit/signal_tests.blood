@@ -13,7 +13,7 @@ priv fn te_test_make_state(vt_restored: u32, flags_restored: u32) -> (u64, u64) 
 }
 
 test "term_exit: failed SIGTSTP reinstall records resume error and avoids stranding TE_STOPPED" {
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8 || std.os.target_os() == 4u8) { return }
     let cases: [(i32, i32, i32)] = [
         (std.os.EPERM, 0i32, std.os.EPERM),
         (0i32, 0i32, std.os.EIO),
@@ -40,7 +40,7 @@ test "term_exit: failed SIGTSTP reinstall records resume error and avoids strand
 }
 
 test "term_exit: failed SIGTSTP reinstall keeps snapshot when stop restore is incomplete" {
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8 || std.os.target_os() == 4u8) { return }
     let cases: [(i32, u32)] = [(std.os.EIO, 1u32), (0i32, 0u32)]
     provide { TermExitSigSys } {
         for (susp_err, vt_restored) in cases {
@@ -57,7 +57,7 @@ test "term_exit: failed SIGTSTP reinstall keeps snapshot when stop restore is in
 }
 
 test "term_exit: disarmed or crash-claimed SIGTSTP reinstall stops without setting resume error" {
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8 || std.os.target_os() == 4u8) { return }
     provide { TermExitSigSys } {
         let (st_d, s_d) = te_test_make_state(1u32, 1u32)
         defer te_free(st_d)

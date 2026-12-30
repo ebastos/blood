@@ -4127,7 +4127,7 @@ test "Fs.read_regular_bounded_nofollow uses ReadNonBlockNoFollow and rejects fin
     };
 
     // 3. SystemFs: regular/empty/bounds/missing/dir/FIFO/dev and POSIX final-component O_NOFOLLOW.
-    if std.os.target_os() >= 3u8 { return };
+    if std.os.target_os() == 3u8 { return };
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("b2_fs_read_bounded_nf")?;
         defer std.r#test.TempDir.close_quiet(move td);
@@ -4158,7 +4158,7 @@ test "Fs.read_regular_bounded_nofollow uses ReadNonBlockNoFollow and rejects fin
         let Option.Some(e_dir) = read_regular_bounded_nofollow_err(sub, 64u64) else { assert false; return };
         assert e_dir.kind is std.sys.IoKind.IsDir && e_dir.path == sub;
 
-        if std.os.target_os() < 2u8 {
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8) {
             provide { FsPipeSys } {
                 // Final-component symlink to a regular file is rejected (ELOOP), while
                 // read_regular_bounded continues to follow it.
@@ -4318,7 +4318,7 @@ test "AtomicFile streams, commits, aborts without orphan temps, and replace_file
         // 3. Durable commit with explicit mode via borrow_fd + std.os.fchmod, plus rename-fault cleanup.
         let af3: std.sys.AtomicFile = std.sys.AtomicFile.create(target.clone(), 384u32)?;
         let _ = try std.sys.AtomicFile.write_all(af3, b"durable");
-        let chmod_res: Result<(), std.os.Errno> = if std.os.target_os() < 2u8 {
+        let chmod_res: Result<(), std.os.Errno> = if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8) {
             try std.os.fchmod(af3.borrow_fd().raw_fd(), 488u32)
         } else {
             Result.Ok(())
@@ -4339,7 +4339,7 @@ test "AtomicFile streams, commits, aborts without orphan temps, and replace_file
 
         // 4. std.os.replace_file / replace_file_bytes preserve existing 0o777 mode bits on POSIX
         //    and leave zero temp files on failure (replacing a directory).
-        if std.os.target_os() < 2u8 {
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8) {
             let fresh: str = std.path.join(dir, "fresh.bin");
             std.os.replace_file(fresh.clone(), b"init", std.os.Durability.RenameOnly)?;
             assert (std.sys.stat_mode(std.os.lstat(fresh.clone())?) & 511u16) == 384u16;
@@ -4614,7 +4614,7 @@ test "replace_file_bytes propagates lstat EIO without clobbering bytes, mode 075
         defer { let _ = (try std.os.remove_all(dir)).ok() }
         let target: str = std.path.join(dir, "target.bin")
         std.os.replace_file(target, b"original", std.os.Durability.RenameOnly)?
-        if std.os.target_os() < 2u8 {
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8) {
             let ffd: std.os.Fd = std.os.open(target, std.os.O_RDONLY, 0u32)?
             defer std.os.close_quiet(move ffd)
             std.os.fchmod(ffd.borrow().raw_fd(), 489u32)?
@@ -4634,7 +4634,7 @@ test "replace_file_bytes propagates lstat EIO without clobbering bytes, mode 075
         let entries_sync: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir)?
         assert entries_sync.len() == 1u64 && entries_sync[0].name == "target.bin"
 
-        if std.os.target_os() < 2u8 {
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8) {
             assert (std.sys.stat_mode(std.os.lstat(target)?) & 511u16) == 489u16
             let rename_err: i32 = provide { EioReplaceModeProbe } {
                 try {
@@ -4656,7 +4656,7 @@ test "replace_file_bytes propagates lstat EIO without clobbering bytes, mode 075
             replace_file_bytes_with_probe(missing, b"created", std.os.Durability.Synced, 384u32)?
         }
         assert std.sys.Fs.read_text(missing)? == "created"
-        if std.os.target_os() < 2u8 {
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8) {
             assert (std.sys.stat_mode(std.os.lstat(missing)?) & 511u16) == 384u16
         }
     }
@@ -4679,7 +4679,7 @@ test "replace_file_bytes_with_mode applies umask on create, preserves 0600 overw
         std.os.replace_file_bytes(secret, b"v1", std.os.Durability.Synced)?
         assert std.sys.Fs.read_text(secret)? == "v1"
 
-        if std.os.target_os() < 2u8 {
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8) {
             let probe: str = std.path.join(dir, "probe.txt")
             {
                 let pfd: std.os.Fd = std.os.open_bytes(probe, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, 420u32)?
@@ -4734,7 +4734,7 @@ test "Fs.symlink matches POSIX symlink(2) (0300 parent, existing/trailing-slash 
         let def_err: Result<(), std.sys.IoError> = try std.sys.Fs.symlink("a", "/b");
         assert def_err is Result.Err { error: std.sys.IoError { kind: std.sys.IoKind.Other { code }, .. } } && code == std.os.ENOSYS;
     };
-    if std.os.target_os() >= 2u8 { return };
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return };
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("b2sym")?;
         defer std.r#test.TempDir.close_quiet(move td);
@@ -4806,7 +4806,7 @@ test "set_file_mode rejects virtual descriptors with ENOTSUP and negative host d
 }
 
 test "set_file_mode sets exact POSIX bits under restrictive umask, masks high bits, and leaves host fd untouched under MemFs" {
-    if std.os.target_os() >= 2u8 { return };
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return };
     let want_notsup: std.Option<std.sys.IoKind> = .Some(std.sys.io_of(std.os.ENOTSUP, "").kind);
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("b2mode")?;
@@ -4998,7 +4998,7 @@ test "stat_meta decodes ctime independently with saturation and virtual layers r
 }
 
 test "Stat.changed matches st_ctime on SystemFs across stat, lstat, and stat_fd and tracks metadata changes" {
-    if std.os.target_os() >= 2u8 { return };
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return };
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("stat_ctime")?;
         defer std.r#test.TempDir.close_quiet(move td);
@@ -5215,7 +5215,7 @@ test "SystemFs.resolve requires a directory for a trailing separator or dot" {
 }
 
 test "resolve rejects non-directory and missing parents before dot-dot while keeping missing leaves" {
-    if std.os.target_os() >= 2u8 { return };
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return };
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("resolve_parent")?;
         defer std.r#test.TempDir.close_quiet(move td);
@@ -5335,7 +5335,7 @@ priv fn fs_test_lock_thread_run(state: u64) {
 @c_fn("blood_fs_test_lock_thread_entry")
 @overflow(wrap)
 priv fn fs_test_lock_thread_entry(state: u64) -> u64 {
-    if state == 0u64 || std.os.target_os() >= 2u8 { return 0u64 }
+    if state == 0u64 || (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return 0u64 }
     fs_test_lock_thread_run(state)
     0u64
 }
@@ -5402,7 +5402,7 @@ test "Fs.with_lock uses ReadWriteCreateNoFollow, rejects non-regular stat_fd, an
 }
 
 test "Fs.with_lock and std.os.lock_file reject symlinks, directories, FIFOs, and char devices" {
-    if std.os.target_os() >= 3u8 { return };
+    if std.os.target_os() == 3u8 { return };
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("b2_lock_nofollow")?;
         defer std.r#test.TempDir.close_quiet(move td);
@@ -5426,7 +5426,7 @@ test "Fs.with_lock and std.os.lock_file reject symlinks, directories, FIFOs, and
         };
         assert lock_file_err(sub) == std.os.EISDIR;
 
-        if std.os.target_os() < 2u8 {
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8) {
             provide { FsPipeSys } {
                 let target: str = std.path.join(dir, "target.txt");
                 std.sys.write_text(target, "keep")?;
@@ -5476,7 +5476,7 @@ test "Fs.with_lock and std.os.lock_file reject symlinks, directories, FIFOs, and
 }
 
 test "std.os.lock_file_blocking rejects non-regular targets and waits for a held lock to close" {
-    if std.os.target_os() >= 3u8 { return };
+    if std.os.target_os() == 3u8 { return };
     if false { let _ = fs_test_lock_thread_entry(0u64) };
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("b2_lock_blocking")?;
@@ -5493,7 +5493,7 @@ test "std.os.lock_file_blocking rejects non-regular targets and waits for a held
         let sub: str = std.path.join(dir, "subdir");
         std.sys.Fs.create_dir(sub)?;
         assert lock_file_blocking_err(sub) == std.os.EISDIR;
-        if std.os.target_os() < 2u8 {
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8) {
             provide { FsPipeSys } {
                 let target: str = std.path.join(dir, "target.txt");
                 std.sys.write_text(target, "keep")?;
@@ -5620,7 +5620,7 @@ test "DT_UNKNOWN resolves via open dir fd with AT_SYMLINK_NOFOLLOW and push_pack
     assert push_packed(-1, small_buf, std.u64.MAX, UnknownEntry.StatFd, mut empty_out, mut empty_inv) == std.os.EINVAL;
     assert empty_out.len() == 0u64 && empty_inv.len() == 0u64;
 
-    if std.os.target_os() >= 2u8 { return };
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return };
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("fs_stat_dt_unknown")?;
         defer std.r#test.TempDir.close_quiet(move td);
@@ -6000,7 +6000,7 @@ priv fn check_virtual_read_some_max() -> bool needs { std.sys.Fs } fails { std.s
 }
 
 test "Fs.read_some_max reads exact bounded chunks from a POSIX pipe without overreading" {
-    if std.os.target_os() >= 2u8 { return };
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return };
     provide { std.os.Libc, std.sys.SystemFs, FsPipeSys } {
         // Basic non-seekable pipe: max_bytes == 0 does not block or consume, sequential caps
         // leave unread bytes intact in the pipe, and small caps do not reserve READ_SPARE.
@@ -6266,7 +6266,7 @@ test "Fs.exchange swaps files, dirs, and symlinks atomically on POSIX and reject
         };
         return
     };
-    if std.os.target_os() >= 2u8 { return };
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return };
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv, FsPipeSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("b2exch")?;
         defer std.r#test.TempDir.close_quiet(move td);
@@ -6366,7 +6366,7 @@ test "Fs.exchange defaults to ENOTSUP, forwards via .., and works on SimFs and M
     };
 
     // Wrapping layer with `..` forwards exchange to SystemFs.
-    if std.os.target_os() < 2u8 {
+    if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8) {
         provide { std.sys.SystemFs, std.sys.SystemEnv } {
             provide { ForwardReadSomeMaxFs } {
                 let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("b2exchfwd")?;
@@ -7326,7 +7326,7 @@ test "OpenHow.WriteOnlyNoFollow opens existing files write-only and refuses link
         assert openhow_err_kind(sub, std.sys.OpenHow.WriteOnlyNoFollow) == .Some(std.sys.IoKind.IsDir);
 
         // On POSIX, live and dangling final-component symlinks fail with ELOOP without following or creating.
-        if std.os.target_os() < 2u8 {
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8) {
             provide { FsPipeSys } {
                 let target: str = std.path.join(root, "target.txt");
                 std.sys.write_text(target, "keep")?;
@@ -8075,7 +8075,7 @@ priv fn fs_test_spawn_lock_thread(arg: u64) -> (bool, u64) {
             )
         }
         (handle != 0u64, handle)
-    } else if std.os.target_os() >= 3u8 {
+    } else if std.os.target_os() == 3u8 {
         (false, 0u64)
     } else {
         let entry: u64 = std.ffi.CFn.raw(provide { FsLockTestThreadSym } { FsLockTestThreadSym.entry() })
@@ -8095,7 +8095,7 @@ priv fn fs_test_join_lock_thread(handle: u64) -> bool {
         }
         let _ = provide { std.rt.WinKernelSys } { std.rt.WinKernelSys.close_handle(handle) };
         waited == 0u32
-    } else if std.os.target_os() >= 3u8 {
+    } else if std.os.target_os() == 3u8 {
         false
     } else {
         let rc: i32 = provide { ThreadSys } { ThreadSys.join(thread_ptr(handle), std.Option.None) }

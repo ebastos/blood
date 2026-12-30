@@ -1,7 +1,7 @@
 namespace std
 
 test "remove_all needs no read permission on empty directories, including after deferred descent" {
-    if std.os.target_os() >= 2 { return }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3) { return }
     provide { std.os.Libc, std.sys.SystemFs } {
         let root = std.os.temp_dir("/tmp", "rm_unreadable")?
         defer { let _ = try std.os.remove_all(root) }
@@ -24,7 +24,7 @@ test "remove_all needs no read permission on empty directories, including after 
 }
 
 test "deferred removal stays under the opened root when its path is replaced" {
-    if std.os.target_os() >= 2 { return }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3) { return }
     provide { std.os.Libc, std.sys.SystemFs } {
         let tmp = std.os.temp_dir("/tmp", "rm_anchor")?
         defer { let _ = try std.os.remove_all(tmp) }
@@ -49,7 +49,7 @@ test "deferred removal stays under the opened root when its path is replaced" {
 }
 
 test "DirFd.clear_tree removes entries after list_dir advances the directory cursor" {
-    if std.os.target_os() >= 2 { return }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3) { return }
     provide { std.os.Libc, std.sys.SystemFs } {
         let root = std.os.temp_dir("/tmp", "clear_after_list")?
         defer { let _ = try std.os.remove_all(root) }
@@ -72,7 +72,7 @@ test "DirFd.clear_tree removes entries after list_dir advances the directory cur
 }
 
 test "DirFd.clear_tree removes newly added entries across repeated calls and after rename" {
-    if std.os.target_os() >= 2 { return }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3) { return }
     provide { std.os.Libc, std.sys.SystemFs } {
         let tmp = std.os.temp_dir("/tmp", "clear_repeat")?
         defer { let _ = try std.os.remove_all(tmp) }

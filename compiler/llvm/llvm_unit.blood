@@ -34,6 +34,13 @@ priv const ARENA_MMAP_PROT_RW: i32 = 3i32
 /// Linux/Android `MAP_PRIVATE | MAP_ANONYMOUS` (`0x02 | 0x20`, cf. `compiler/llvm/llvm_crash_unwind.blood`);
 /// hardcoded for the target ABI so cross-compiling from Darwin does not emit `0x1000`.
 priv const ARENA_MMAP_FLAGS_LINUX: i32 = 34i32
+/// Solace `MAP_PRIVATE | MAP_ANONYMOUS` (`0x02 | 0x08`; Haiku `OS.h` flags).
+priv const ARENA_MMAP_FLAGS_SOLACE: i32 = 10i32
+
+/// The `mmap` flags for the mmap-backed per-thread arena on `target`.
+pub fn arena_mmap_flags(target: LlvmTarget) -> i32 {
+    if target is LlvmTarget.X86_64Solace { ARENA_MMAP_FLAGS_SOLACE } else { ARENA_MMAP_FLAGS_LINUX }
+}
 
 /// Whether `target` (Linux or Android, matching `std.os.linux()`) backs per-thread arena blocks
 /// directly with `mmap`/`munmap` instead of `posix_memalign`/`free`.

@@ -738,7 +738,7 @@ priv fn os_prune_match_guard(run_foreign: bool) -> u8 {
             if run_foreign { let _ = provide { OsPruneWindowsOnly } { OsPruneWindowsOnly.probe() } }
             2u8
         }
-        .Wasm => {
+        .Wasm | .Solace => {
             if run_foreign { let _ = provide { OsPruneWasmOnly } { OsPruneWasmOnly.probe() } }
             3u8
         }
@@ -874,12 +874,14 @@ test "os_from_tag and dns_eai_for_os cover all std.os.Os variants and tag fallba
     assert os_from_tag(1u8) == std.os.Os.MacOs
     assert os_from_tag(2u8) == std.os.Os.Windows
     assert os_from_tag(3u8) == std.os.Os.Wasm
-    assert os_from_tag(255u8) == std.os.Os.Wasm
+    assert os_from_tag(4u8) == std.os.Os.Solace
+    assert os_from_tag(255u8) == std.os.Os.Solace
     assert os_from_tag(std.os.target_os()) == std.os.target()
     assert dns_eai_for_os(std.os.Os.Linux).noname == -2
     assert dns_eai_for_os(std.os.Os.MacOs).noname == 8
     assert dns_eai_for_os(std.os.Os.Windows).noname == 11001
     assert dns_eai_for_os(std.os.Os.Wasm).noname == 8
+    assert dns_eai_for_os(std.os.Os.Solace).noname == 8
 }
 
 test "SockValue LE accessors round-trip exact max offsets without touching neighbor bytes" {

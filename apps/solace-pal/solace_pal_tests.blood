@@ -1,0 +1,24 @@
+/// Cross-target `blood test` subset for `solace-x64`: pure arithmetic, allocation/text, and
+/// vector behavior that run through the Solace test-batch entry and completion sentinel.
+namespace solace_pal
+
+test "solace test subset arithmetic and comparisons" {
+    assert 2u64 + 2u64 == 4u64
+    assert 9u64 % 4u64 == 1u64
+    assert 3u64 < 5u64
+}
+
+test "solace test subset text and allocation" {
+    let s: str = "solace"
+    s.push("!")
+    assert s.len == 7u64
+    assert s.starts_with("sol")
+    let bytes = std.bytes.of_str(s)
+    assert bytes.len() == 7u64
+}
+
+test "solace test subset vector sort and indexing" {
+    let xs: Vec<u64> = [3u64, 1u64, 2u64]
+    xs.sort()
+    assert xs[0] == 1u64 && xs[1] == 2u64 && xs[2] == 3u64
+}

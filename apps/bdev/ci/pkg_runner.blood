@@ -1262,7 +1262,7 @@ priv fn ci_pkg_argv_space(arg_max: u64, env_cost: u64) -> u64 {
 /// Cap argv independently of the child environment, then shrink it for tight ARG_MAX limits.
 priv fn ci_pkg_batch_budget(os: std.os.Os, arg_max: u64, env_cost: u64) -> u64 {
     let cap: u64 = match os {
-        .Windows | .Wasm => return VERIFY_CMDLINE_MAX_BYTES,
+        .Windows | .Wasm | .Solace => return VERIFY_CMDLINE_MAX_BYTES,
         .MacOs => 196_608,
         .Linux => 524_288,
     }
@@ -1279,7 +1279,7 @@ priv fn ci_pkg_command_budget(
 ) -> u64 needs { std.sys.Env, std.sys.Process } {
     let os = std.os.target()
     let floor: u64 = match os {
-        .Windows | .Wasm => return VERIFY_CMDLINE_MAX_BYTES,
+        .Windows | .Wasm | .Solace => return VERIFY_CMDLINE_MAX_BYTES,
         .Linux => 131_072,
         .MacOs => 262_144,
     }

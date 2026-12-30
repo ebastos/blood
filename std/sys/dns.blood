@@ -63,7 +63,7 @@ priv fn dns_eai_for_os(os: std.os.Os) -> DnsEaiConsts {
             system: -11,
             overflow: -12,
         },
-        .MacOs | .Wasm => DnsEaiConsts {
+        .MacOs | .Wasm | .Solace => DnsEaiConsts {
             badflags: 3,
             noname: 8,
             again: 2,

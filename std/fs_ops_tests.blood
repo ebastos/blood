@@ -166,7 +166,7 @@ test "TempFile keeps a unique file on close, appends across writes, and removes 
         std.fs_ops.TempFile.close(move one)?
         defer { let _ = (try std.sys.Fs.remove(p1)).ok() }
         assert ok1
-        if std.os.target_os() < 2u8 { assert file_perm(p1)? == 384u16 }
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8) { assert file_perm(p1)? == 384u16 }
         assert std.sys.Fs.read_text(p1)? == "hello world"
         std.sys.Fs.remove(p1)?
         assert !std.sys.Fs.exists(p1)?
@@ -237,21 +237,21 @@ test "Fs.list, os.list_dir, Fs.remove, and Fs.write handle scale dirs and kinds"
 }
 
 priv fn file_perm(path: str) -> u16 fails { std.os.Errno } {
-    if std.os.target_os() >= 2u8 { return 0u16 }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return 0u16 }
     let st: std.sys.CStat = std.sys.zero_stat()
     provide { std.sys.FsSys } { let _ = std.sys.FsSys.lstat(path, mut st)? }
     std.sys.stat_mode(st) & 511u16
 }
 
 priv fn make_file_with_mode(path: str, mode: u32) needs { std.os.Libc } fails { std.os.Errno } {
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return }
     let fd: std.os.Fd = std.os.open(path, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, 384)?
     defer std.os.close_quiet(move fd)
     provide { std.sys.FsSys } { let _ = std.sys.FsSys.fchmod(fd.raw, mode)? }
 }
 
 test "replace_file creates new files 0600 and preserves existing regular file modes" {
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return }
     provide { std.os.Libc, std.sys.SystemFs } {
         let root: str = std.os.temp_dir("/tmp", "b2_fs_replace_mode")?
         let fresh: str = std.path.join(root, "fresh.bin")
@@ -310,7 +310,7 @@ test "TempFile rejects invalid prefixes, falls back on empty TMPDIR, and works o
     provide { std.sys.MemFs, std.sys.Env.Fixed(move empty_env) } {
         let flavor: std.path.PathFlavor = std.path.host_flavor()
         let base: str = std.sys.temp_dir_for(flavor)
-        if std.os.target_os() < 2u8 { assert base == "/tmp" }
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8) { assert base == "/tmp" }
         std.sys.Fs.make_dir_all(base)?
         for bad in ["a/b", "../x", "a\\b", ".", "..", "x\0y"] {
             assert temp_file_error_kind(bad) == .Some(.Invalid)
@@ -351,7 +351,7 @@ test "TempFile falls back with no TMPDIR and round-trips over MemFs" {
     provide { std.sys.MemFs, std.sys.Env.Fixed(move empty_env) } {
         let flavor: std.path.PathFlavor = std.path.host_flavor()
         let base: str = std.sys.temp_dir_for(flavor)
-        if std.os.target_os() < 2u8 { assert base == "/tmp" }
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8) { assert base == "/tmp" }
         std.sys.Fs.make_dir_all(base)?
         let p: str = {
             let tf: std.fs_ops.TempFile = std.fs_ops.TempFile.create("b2_tf_unset")?
@@ -463,7 +463,7 @@ test "Fs.list and os.list_dir skip non-UTF-8 dirents without dropping valid sibl
 }
 
 test "DirFd open_dir_nofollow, open_dir_at_nofollow, fstatat, unlink_at and CStat accessors" {
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return }
     provide { std.os.Libc, std.sys.SystemFs } {
         let root: str = std.os.temp_dir("/tmp", "b2_dirfd_stat")?
         defer { let _ = try { std.os.remove_all(root.clone())?; 0i32 } catch { std.os.Errno { .. } => 0i32 }; }
@@ -525,7 +525,7 @@ test "DirFd list_dir and list_dir_into read directly from open descriptor withou
         std.os.mkdir_all(std.path.join(root, "nested"))?
         // Windows has no std.sys.Fs link constructor, so the symlink entry appears only where /bin/sh runs.
         let linked: bool = run_sh_ok("ln -s alpha.txt \"$1/link.txt\"", root.clone())
-        if std.os.target_os() < 2u8 { assert linked; }
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8) { assert linked; }
         if std.os.linux() {
             assert run_sh_ok(": > \"$1/$(printf 'bad_\\377.bin')\"", root.clone())
         }
@@ -584,7 +584,7 @@ test "remove_all deletes depth-260 directory tree with bounded open DirFds and n
         // Sibling branch right at the 64-fd boundary and a deep symlink pointing outside root.
         std.os.mkdir_all(std.path.join(mid64, "side/a/b"))?
         std.sys.Fs.write(std.path.join(mid64, "side/a/b/leaf.txt"), std.bytes.of_str("s"))?
-        if std.os.target_os() < 2u8 {
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8) {
             let sym_path: str = std.path.join(mid130, "escape")
             assert run_sh_ok("ln -s \"${ext}\" \"$1\"", sym_path)
         }
@@ -634,7 +634,7 @@ test "ensure_parent rejects embedded NUL without creating dirs and handles file 
         let collide = errno_of(try std.fs_ops.ensure_parent(std.path.join(blocker, "child.txt")))
         assert collide == std.os.EEXIST
 
-        if std.os.target_os() < 2u8 {
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8) {
             let real_sub: str = std.path.join(root, "real_sub")
             std.os.mkdir_all(real_sub)?
             assert run_sh_ok("ln -s real_sub \"$1/link_sub\"", root.clone())
@@ -671,7 +671,7 @@ test "Fs.read_text rejects missing, dir, NUL, and dangling symlinks and reads mu
         { std.fs_ops.write_atomic(big_path, big_bytes.view_of())?; }
         assert std.sys.Fs.read_text(big_path)? == big
 
-        if std.os.target_os() < 2u8 {
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8) {
             assert run_sh_ok("ln -s big.txt \"$1/good_link\" && ln -s gone.txt \"$1/bad_link\"", root.clone())
             assert std.sys.Fs.read_text(std.path.join(root, "good_link"))? == big
             assert try { let _ = std.sys.Fs.read_text(std.path.join(root, "bad_link"))?; false } catch { std.sys.IoError { .. } => true, std.Malformed { .. } => false }
@@ -692,7 +692,7 @@ test "write_atomic cleans up temp files on failure and replaces symlinks without
         // No leftover `.as_dir.blood-tmp-*` sibling file in `root`.
         assert std.sys.Fs.list(root)?.len() == 1u64
 
-        if std.os.target_os() < 2u8 {
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8 || std.os.target_os() == 4u8) {
             let target: str = std.path.join(root, "target.txt")
             let orig: Vec<u8> = std.bytes.of_str("orig");
             { std.fs_ops.write_atomic(target, orig.view_of())?; }
@@ -708,7 +708,7 @@ test "write_atomic cleans up temp files on failure and replaces symlinks without
 }
 
 test "walk_dir lists cyclic and dangling symlinks without following them and handles trailing slash" {
-    if std.os.target_os() >= 2u8 { return }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8) { return }
     provide { std.os.Libc, std.sys.SystemFs } {
         let root: str = std.os.temp_dir("/tmp", "b2_fs_ops_walk_sym")?
         defer { let _ = try { std.os.remove_all(root.clone())?; 0i32 } catch { std.os.Errno { .. } => 0i32 }; }

@@ -326,6 +326,19 @@ priv fn wait_budgeted(
 /// `waitpid`'s encoding of how a child ended: its exit code, the signal that killed it, or
 /// `Unknown` for a stop or an encoding this host does not use.
 pub fn std.sys.wait_exit(bits: i32) -> std.sys.Exit {
+    if std.os.target() is .Solace {
+        // Haiku waitpid encoding (`headers/posix/sys/wait.h`): exited iff `(bits & ~0xff) == 0`
+        // with the exit code in the low 8 bits; killed iff bits 8..15 hold the signal number;
+        // a stop signal sits in bits 16..23.
+        if (bits & -256i32) == 0i32 {
+            return std.sys.Exit.Code { code: (bits & 255i32).to_u8() }
+        };
+        let sig: i32 = (bits >> 8) & 255i32;
+        if sig > 0i32 && sig <= 255i32 {
+            return std.sys.Exit.Signal { number: sig.to_u8() }
+        };
+        return std.sys.Exit.Unknown
+    };
     let low: i32 = bits & 127;
     if low == 0 {
         std.sys.Exit.Code { code: ((bits >> 8) & 255).to_u8() }

@@ -1468,7 +1468,7 @@ priv fn linux_sym_multi_threaded(single: u64) -> bool {
 @overflow(trap)
 priv fn host_multi_threaded() -> bool {
     if std.os.target_os() == 3u8 { return false }
-    if std.os.target_os() == 2u8 { return pool_state() != POOL_IDLE }
+    if std.os.target_os() == 2u8 || std.os.target_os() == 4u8 { return pool_state() != POOL_IDLE }
     if std.os.linux() {
         linux_sym_multi_threaded(rt_dlsym_optional(LINUX_RTLD_DEFAULT, "__libc_single_threaded"))
     } else {
@@ -1485,7 +1485,7 @@ priv fn host_multi_threaded() -> bool {
 @cold
 @overflow(trap)
 priv fn asan_nocache_flag() -> u64 {
-    if std.os.target_os() >= 2u8 { return 0u64 }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8 || std.os.target_os() == 4u8) { return 0u64 }
     let rtld: u64 = if std.os.linux() { LINUX_RTLD_DEFAULT } else { DARWIN_RTLD_DEFAULT };
     if rt_dlsym_optional(rtld, "__asan_init") != 0 {
         return CACHE_NOCACHE_ON | SAN_LATCH_ASAN.to_u64()
@@ -1604,7 +1604,7 @@ priv fn rt_sanitize_init() -> u64 {
     // Also catch pending registrations when an earlier claimant trapped after committing
     // `ROOT_PROF_CTL` / `ROOT_LOCKDEP_STATE` (or after publishing `ROOT_SAN_ONCE`); both helpers
     // are idempotent (`PROF_CTL_EXIT_REG` / `LD_HOOK_ATFORK_REG`).
-    if std.os.target_os() < 2u8 && (cur & MANAGED_WORKER_BITS) == 0u64 {
+    if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) && (cur & MANAGED_WORKER_BITS) == 0u64 {
         let pctl0: u64 = std.rt.atomic_load_at<u64>(root_at(ROOT_PROF_CTL), std.sync.Ordering.Acquire);
         if (pctl0 & PROF_CTL_FD_MASK) != 0 && (pctl0 & PROF_CTL_EXIT_REG) == 0 {
             reg_prof_exit = true
@@ -1639,7 +1639,7 @@ priv fn rt_sanitize_init() -> u64 {
     }
     if reg_prof_exit { rt_prof_register_exit() };
     if reg_lockdep_atfork { lockdep_register_atfork() };
-    let prof_ctl: u64 = if std.os.target_os() < 2u8 {
+    let prof_ctl: u64 = if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) {
         std.rt.atomic_load_at<u64>(root_at(ROOT_PROF_CTL), std.sync.Ordering.Acquire)
     } else { 0u64 };
     let prof_on: bool = (prof_ctl & PROF_CTL_ACTIVE_MASK) != 0u64;
@@ -1745,7 +1745,7 @@ pub fn rt_nocache_enabled() -> bool {
 @inline
 @overflow(trap)
 pub fn rt_asan_enabled() -> bool {
-    if std.os.target_os() >= 2 { return false }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3 || std.os.target_os() == 4) { return false }
     if (rt_sanitize_flags() & CACHE_NOCACHE_ON) == 0 { return false }
     (std.rt.atomic_load_at<u32>(root_at(ROOT_SAN_ONCE), .Acquire) & SAN_LATCH_ASAN) != 0
 }
@@ -1787,7 +1787,7 @@ priv fn buf_alloc_class_slow(k: u64, cap: u64, elem_size: u64, elem_align: u64, 
         if raw == 0u64 { rt_trap(TRAP_ARENA_OUT_OF_MEMORY, site) }
         let bsz: u64 = alloc_size(k);
         buf_heap_bytes_add(bsz);
-        if std.os.target_os() < 2u8 { rt_prof_record_alloc(raw, site, elem_size, bsz, flags) }
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) { rt_prof_record_alloc(raw, site, elem_size, bsz, flags) }
         rt_store_u64(raw, std.u64.wrapping_mul(cap, elem_size), 0u64);
         raw
     }
@@ -1907,13 +1907,13 @@ priv fn buf_free_sanitized(addr: u64, bytes: u64, k: u64) {
     // A guarded block is never cached or scrubbed, whatever this thread's flags say: the vault
     // checks it is live before any byte is touched, then `PROT_NONE`s it.
     if rt_guard_holds(addr) {
-        if std.os.target_os() < 2u8 && (rt_sanitize_flags() & CACHE_PROF_LIVE_ON) != 0u64 { rt_prof_live_free(addr) }
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) && (rt_sanitize_flags() & CACHE_PROF_LIVE_ON) != 0u64 { rt_prof_live_free(addr) }
         rt_guard_free(addr);
         return ()
     }
     let flags: u64 = rt_sanitize_flags();
     // Remove before returning `addr` to cache/host so another thread cannot reuse it first.
-    if std.os.target_os() < 2u8 && (flags & CACHE_PROF_LIVE_ON) != 0u64 { rt_prof_live_free(addr) }
+    if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) && (flags & CACHE_PROF_LIVE_ON) != 0u64 { rt_prof_live_free(addr) }
     let scrub: bool = (flags & CACHE_SCRUB_ON) != 0u64;
     if k < BUF_CACHE_CLASSES && (flags & CACHE_NOCACHE_ON) == 0u64 {
         cache_give(k, addr, scrub)
@@ -2072,12 +2072,12 @@ priv fn box_give_16_mt(addr: u64, raw_flags: u64) {
 priv fn box_free_16_sanitized(addr: u64) {
     if std.os.target_os() == 3u8 { rt_free(addr); return () }
     if rt_guard_holds(addr) {
-        if std.os.target_os() < 2u8 && (rt_sanitize_flags() & CACHE_PROF_LIVE_ON) != 0u64 { rt_prof_live_free(addr) }
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) && (rt_sanitize_flags() & CACHE_PROF_LIVE_ON) != 0u64 { rt_prof_live_free(addr) }
         rt_guard_free(addr)
         return ()
     }
     let flags: u64 = rt_sanitize_flags()
-    if std.os.target_os() < 2u8 && (flags & CACHE_PROF_LIVE_ON) != 0u64 { rt_prof_live_free(addr) }
+    if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) && (flags & CACHE_PROF_LIVE_ON) != 0u64 { rt_prof_live_free(addr) }
     let scrub: bool = (flags & CACHE_SCRUB_ON) != 0u64
     let nocache: bool = (flags & CACHE_NOCACHE_ON) != 0u64
     if scrub {
@@ -2196,7 +2196,7 @@ priv fn box_alloc_16_slow(site: u64) -> u64 {
         let raw: u64 = block_fresh_guarded(16u64, 16u64)
         if raw == 0u64 { rt_trap(TRAP_ARENA_OUT_OF_MEMORY, site) }
         buf_heap_bytes_add(16u64)
-        if std.os.target_os() < 2u8 && (flags & CACHE_PROF_SITES_ON) != 0u64 {
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) && (flags & CACHE_PROF_SITES_ON) != 0u64 {
             rt_prof_record_alloc(raw, site, 16u64, 16u64, flags)
         }
         return raw
@@ -2223,7 +2223,7 @@ priv fn box_alloc_16_slow(site: u64) -> u64 {
     }
     if raw == 0u64 { rt_trap(TRAP_ARENA_OUT_OF_MEMORY, site) }
     buf_heap_bytes_add(16u64)
-    if std.os.target_os() < 2u8 && (flags & CACHE_PROF_SITES_ON) != 0u64 {
+    if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) && (flags & CACHE_PROF_SITES_ON) != 0u64 {
         rt_prof_record_alloc(raw, site, 16u64, 16u64, flags)
     }
     raw
@@ -2525,7 +2525,7 @@ pub fn box_alloc(bytes: u64, align: u64, site: u64) -> u64 {
         let raw: u64 = block_fresh_guarded(eff_bytes, eff_align)
         if raw == 0u64 { rt_trap(TRAP_ARENA_OUT_OF_MEMORY, site) }
         buf_heap_bytes_add(charged)
-        if std.os.target_os() < 2u8 && (flags & CACHE_PROF_SITES_ON) != 0u64 {
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) && (flags & CACHE_PROF_SITES_ON) != 0u64 {
             rt_prof_record_alloc(raw, site, bytes, charged, flags)
         }
         return raw
@@ -2538,7 +2538,7 @@ pub fn box_alloc(bytes: u64, align: u64, site: u64) -> u64 {
     }
     if raw == 0u64 { rt_trap(TRAP_ARENA_OUT_OF_MEMORY, site) }
     buf_heap_bytes_add(charged)
-    if std.os.target_os() < 2u8 && (flags & CACHE_PROF_SITES_ON) != 0u64 {
+    if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) && (flags & CACHE_PROF_SITES_ON) != 0u64 {
         rt_prof_record_alloc(raw, site, bytes, charged, flags)
     }
     raw
@@ -2696,7 +2696,7 @@ priv fn buf_cache_ext_unused(table: u64) -> bool {
 @overflow(trap)
 pub fn buf_flush() {
     if std.os.target_os() == 3u8 { return () }
-    if std.os.target_os() < 2u8 {
+    if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) {
         if tls_get(TLS_NET_WAKE) != 0 { net_wake_thread_exit() }
         if rt_prof_active() { rt_prof_flush_thread(true) } else { let _ = rt_prof_try_late_init(true) }
     }
@@ -2845,7 +2845,7 @@ priv fn buf_alloc_checked_finish(items_bytes: u64, total: u64, elem_size: u64, e
     let raw: u64 = buf_block_flags(total, elem_align, flags);
     if raw == 0u64 { rt_trap(TRAP_ARENA_OUT_OF_MEMORY, site) }
     buf_heap_bytes_add(total);
-    if std.os.target_os() < 2u8 && (flags & CACHE_PROF_SITES_ON) != 0u64 {
+    if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) && (flags & CACHE_PROF_SITES_ON) != 0u64 {
         rt_prof_record_alloc(raw, site, elem_size, total, flags);
     }
     rt_store_u64(raw, items_bytes, 0u64);
@@ -3138,7 +3138,7 @@ priv fn buf_reallocs_flags(data: u64, cap: u64, new_cap: u64, elem_size: u64, el
 /// huge block returns to its own reusable slot instead of accumulating dirty `MALLOC_LARGE` pages.
 @overflow(wrap)
 priv fn buf_reallocs_aligned(data: u64, cap: u64, new_cap: u64, elem_size: u64, elem_align: u64) -> bool {
-    if std.os.target_os() >= 2u8 {
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8 || std.os.target_os() == 4u8) {
         buf_reallocs_flags(data, cap, new_cap, elem_size, elem_align, 0u64)
     } else {
         buf_reallocs_flags(data, cap, new_cap, elem_size, elem_align, tls_get(TLS_FLAGS))
@@ -3253,14 +3253,14 @@ priv fn buf_resize_realloc(data: u64, new_cap: u64, k: u64, elem_size: u64, site
     let span: u64 = if std.os.target_os() != 3u8 && k < BUF_CACHE_CLASSES { alloc_size(k) } else { total };
     maybe_tune_glibc_mmap(span, flags);
     // Remove old `data` before `realloc` so a concurrent thread reusing the freed block cannot race.
-    if std.os.target_os() < 2u8 && (flags & CACHE_PROF_LIVE_ON) != 0u64 { rt_prof_live_free(data) }
+    if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) && (flags & CACHE_PROF_LIVE_ON) != 0u64 { rt_prof_live_free(data) }
     let fresh: u64 = provide { std.rt.RtSys } { std.rt.RtSys.realloc(data, span) };
     if fresh == 0u64 {
-        if std.os.target_os() < 2u8 && (flags & CACHE_PROF_LIVE_ON) != 0u64 { prof_mark_incomplete() }
+        if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) && (flags & CACHE_PROF_LIVE_ON) != 0u64 { prof_mark_incomplete() }
         rt_trap(TRAP_ARENA_OUT_OF_MEMORY, site)
     }
     buf_heap_bytes_add(span);
-    if std.os.target_os() < 2u8 && (flags & CACHE_PROF_SITES_ON) != 0u64 {
+    if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) && (flags & CACHE_PROF_SITES_ON) != 0u64 {
         rt_prof_record_alloc(fresh, site, elem_size, span, flags);
     }
     rt_store_u64(fresh, items_bytes, 0u64);
@@ -3875,7 +3875,7 @@ pub fn prof_env_fd(env: u64) -> u64 {
 /// `EINTR`. Returns `false` if `fd` is invalid or `fcntl` fails, disabling profiling safely.
 @overflow(trap)
 priv fn rt_prof_set_cloexec(fd: i32) -> bool {
-    if std.os.target_os() < 2u8 {
+    if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) {
         let tries: u64 = 0u64;
         while tries < PROF_EINTR_MAX {
             let code: i32 = try {
@@ -3908,7 +3908,7 @@ priv fn rt_prof_init_env(env: u64) -> bool { rt_prof_init_env_with(env, .Immedia
 /// callers never rescan `environ`.
 @overflow(trap)
 priv fn rt_prof_init_env_with(env: u64, retain: ProfRetainInit) -> (bool, u64) {
-    if std.os.target_os() >= 2 { return (false, 0) }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3 || std.os.target_os() == 4) { return (false, 0) }
     // Return before calling `fcntl(FD_CLOEXEC)` if already latched (e.g. late `setenv`).
     if std.rt.atomic_load_at<u64>(root_at(ROOT_PROF_CTL), std.sync.Ordering.Acquire) != 0 {
         return (false, 0)
@@ -3918,7 +3918,7 @@ priv fn rt_prof_init_env_with(env: u64, retain: ProfRetainInit) -> (bool, u64) {
     let (ppid_st, want_ppid) = prof_env_u64(env, "BLOOD_PROFILE_STATS_PPID=", PROF_PID_MAX)
     if ppid_st == 2 { return (false, 0) }
     if ppid_st == 1 {
-        let cur_ppid = if std.os.target_os() < 2 {
+        let cur_ppid = if (std.os.target_os() == 0 || std.os.target_os() == 1) {
             provide { RtProfPosix } { RtProfPosix.getppid() }
         } else { 0 }
         if cur_ppid <= 0 || cur_ppid.to_u64() != want_ppid { return (false, 0) }
@@ -3933,7 +3933,7 @@ priv fn rt_prof_init_env_with(env: u64, retain: ProfRetainInit) -> (bool, u64) {
     } else { 0 }
     // Publish owner PID before releasing `ROOT_PROF_CTL` so a `fork()` child without `exec()`
     // sees the parent's PID and skips emitting a duplicate record on exit.
-    let cur_pid = if std.os.target_os() < 2 {
+    let cur_pid = if (std.os.target_os() == 0 || std.os.target_os() == 1) {
         provide { RtProfPosix } { RtProfPosix.getpid() }
     } else { 0 }
     if cur_pid <= 0 { return (false, 0) }
@@ -3960,7 +3960,7 @@ priv fn rt_prof_init_env_with(env: u64, retain: ProfRetainInit) -> (bool, u64) {
 
 @overflow(trap)
 priv fn rt_prof_register_exit() {
-    if std.os.target_os() < 2u8 {
+    if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) {
         let slot: u64 = root_at(ROOT_PROF_CTL);
         let won: bool = loop {
             let cur: u64 = std.rt.atomic_load_at<u64>(slot, std.sync.Ordering.Acquire);
@@ -3995,7 +3995,7 @@ priv fn rt_prof_register_exit() {
 /// `PROF_CTL_NONE` when disabled so repeated [[buf_flush]] calls skip re-scanning `environ`.
 @overflow(trap)
 priv fn rt_prof_try_late_init(register_exit: bool) -> u64 {
-    if std.os.target_os() >= 2u8 { return 0u64 }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8 || std.os.target_os() == 4u8) { return 0u64 }
     let cur: u64 = std.rt.atomic_load_at<u64>(root_at(ROOT_PROF_CTL), std.sync.Ordering.Acquire);
     if cur != 0u64 { return cur }
     if std.rt.atomic_load_at<u32>(root_at(ROOT_SAN_ONCE), std.sync.Ordering.Acquire) != 0u32 { return 0u64 }
@@ -4019,7 +4019,7 @@ priv fn rt_prof_try_late_init(register_exit: bool) -> u64 {
 @inline
 @overflow(wrap)
 pub fn rt_prof_active() -> bool {
-    if std.os.target_os() >= 2u8 { false }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8 || std.os.target_os() == 4u8) { false }
     else { (std.rt.atomic_load_at<u64>(root_at(ROOT_PROF_CTL), std.sync.Ordering.Relaxed) & PROF_CTL_ACTIVE_MASK) != 0u64 }
 }
 
@@ -4030,7 +4030,7 @@ pub fn rt_prof_active() -> bool {
 @cold
 @overflow(trap)
 pub fn rt_prof_enable_counters() -> bool {
-    if std.os.target_os() >= 2u8 { return false }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8 || std.os.target_os() == 4u8) { return false }
     if rt_prof_active() { return true }
     if (tls_get(TLS_FLAGS) & MANAGED_WORKER_BITS) != 0u64
         || pool_state() != POOL_IDLE
@@ -4058,7 +4058,7 @@ pub fn rt_prof_enable_counters() -> bool {
 @inline
 @overflow(wrap)
 pub fn rt_prof_job_enter() -> bool {
-    if std.os.target_os() >= 2u8 || !rt_prof_active() { return false }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8 || std.os.target_os() == 4u8) || !rt_prof_active() { return false }
     let _ = std.rt.atomic_fetch_add_at<u64>(root_at(ROOT_PROF_INFLIGHT), 1u64, std.sync.Ordering.SeqCst);
     tls_set(TLS_PROF_STATE, tls_get(TLS_PROF_STATE) + PROF_TLS_DEPTH_STEP);
     true
@@ -4068,7 +4068,7 @@ pub fn rt_prof_job_enter() -> bool {
 @inline
 @overflow(wrap)
 pub fn rt_prof_job_leave() {
-    if std.os.target_os() >= 2u8 { return () }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8 || std.os.target_os() == 4u8) { return () }
     let st: u64 = tls_get(TLS_PROF_STATE);
     if st < PROF_TLS_DEPTH_STEP { return () }
     tls_set(TLS_PROF_STATE, st - PROF_TLS_DEPTH_STEP);
@@ -4138,7 +4138,7 @@ priv fn rt_prof_init_retain(config: ProfRetainConfig) {
     }
     zero_bytes(ptr, PROF_RETAIN_BYTES);
     rt_store_u64(ptr, PROF_RET_SAMPLE_BYTES, sample_word);
-    if std.os.target_os() < 2u8 {
+    if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) {
         let rtld = if std.os.target() is .MacOs { DARWIN_RTLD_DEFAULT } else { LINUX_RTLD_DEFAULT }
         if std.os.target() is .MacOs {
             let fp = rt_dlsym_optional(rtld, "proc_pid_rusage")
@@ -4178,7 +4178,7 @@ priv fn rt_prof_init_retain(config: ProfRetainConfig) {
         }
     }
     let live_oom = false
-    if want_live && std.os.target_os() < 2 {
+    if want_live && (std.os.target_os() == 0 || std.os.target_os() == 1) {
         if prof_live_ensure_shards(ptr) == 0 {
             live_oom = true
         }
@@ -4227,7 +4227,7 @@ priv fn rt_prof_init_retain(config: ProfRetainConfig) {
 @inline
 @overflow(wrap)
 priv fn rt_prof_retain_ptr() -> u64 {
-    if std.os.target_os() >= 2u8 { return 0u64 }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8 || std.os.target_os() == 4u8) { return 0u64 }
     if (std.rt.atomic_load_at<u64>(root_at(ROOT_PROF_CTL), std.sync.Ordering.Acquire) & PROF_CTL_RETAIN) == 0u64 {
         return 0u64
     }
@@ -4252,7 +4252,7 @@ pub fn rt_prof_retain_slab_kept(delta: i64) {
 @inline
 @overflow(wrap)
 pub fn rt_prof_ensure_init_cold() {
-    if std.os.target_os() >= 2u8 { return () }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8 || std.os.target_os() == 4u8) { return () }
     if std.rt.atomic_load_at<u64>(root_at(ROOT_PROF_CTL), std.sync.Ordering.Relaxed) == 0u64 {
         let _ = rt_prof_try_late_init(true);
     }
@@ -4497,7 +4497,7 @@ priv fn prof_thread_stack_bounds(tbl: u64, rptr: u64) -> (u64, u64) {
 @cold
 @overflow(wrap)
 priv fn prof_capture_callers(tbl: u64, rptr: u64) -> (u64, u64, u64, u64, u64, u64) {
-    if std.os.target_os() >= 2 || rptr == 0 { return (0, 0, 0, 0, 0, 0) }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3 || std.os.target_os() == 4) || rptr == 0 { return (0, 0, 0, 0, 0, 0) }
     let base = rt_load_u64(rptr, PROF_RET_IMAGE_BASE)
     let probe = ProfStackProbe { word: 0 }
     let sp_floor = prof_stack_probe_addr(probe)
@@ -4568,15 +4568,15 @@ priv fn prof_try_lock_u32_rem(
             spin_loop_hint()
         } else if backoff is .YieldOnly {
             spin_loop_hint()
-            if std.os.target_os() < 2 && (i & 63) == 63 {
+            if (std.os.target_os() == 0 || std.os.target_os() == 1) && (i & 63) == 63 {
                 let _ = provide { ThreadSys } { ThreadSys.yield_now() }
             }
         } else if i < 128 {
             spin_loop_hint()
-            if std.os.target_os() < 2 && (i & 3) == 3 {
+            if (std.os.target_os() == 0 || std.os.target_os() == 1) && (i & 3) == 3 {
                 let _ = provide { ThreadSys } { ThreadSys.yield_now() }
             }
-        } else if std.os.target_os() < 2 {
+        } else if (std.os.target_os() == 0 || std.os.target_os() == 1) {
             if (i & 15) == 15 {
                 fallback_sleep_ns(50_000)
             } else {
@@ -5011,7 +5011,7 @@ priv fn rt_prof_live_free(addr: u64) {
 @cold
 @overflow(wrap)
 priv fn rt_prof_record_alloc(addr: u64, site: u64, elem_size: u64, bytes: u64, flags: u64) {
-    if std.os.target_os() >= 2u8 { return () }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8 || std.os.target_os() == 4u8) { return () }
     if (std.rt.atomic_load_at<u64>(root_at(ROOT_PROF_CTL), std.sync.Ordering.Acquire) & PROF_CTL_SITES) != 0u64 {
         rt_prof_record_site(site, elem_size, bytes);
     }
@@ -5028,7 +5028,7 @@ priv fn rt_prof_record_alloc(addr: u64, site: u64, elem_size: u64, bytes: u64, f
 @cold
 @overflow(wrap)
 pub fn rt_prof_record_site(site: u64, elem_size: u64, bytes: u64) {
-    if std.os.target_os() >= 2u8 { return () }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8 || std.os.target_os() == 4u8) { return () }
     let ctl: u64 = std.rt.atomic_load_at<u64>(root_at(ROOT_PROF_CTL), std.sync.Ordering.Acquire);
     if (ctl & PROF_CTL_SITES) == 0u64 { return () }
     if !prof_hook_enter() { prof_mark_incomplete(); return () }
@@ -5093,7 +5093,7 @@ priv fn rt_prof_global_table() -> u64 {
 /// (zero sleeps) instead of deadlocking if another thread abandoned the lock.
 @overflow(trap)
 priv fn rt_prof_try_lock(max_spins: u64) -> ProfLockResult {
-    if std.os.target_os() >= 2 { return .Timeout }
+    if (std.os.target_os() == 2 || std.os.target_os() == 3 || std.os.target_os() == 4) { return .Timeout }
     prof_try_lock_u32(root_at(ROOT_PROF_LOCK), max_spins, .YieldOnly)
 }
 
@@ -5195,7 +5195,7 @@ pub fn rt_prof_snapshot_allocs() -> std.Option<(u64, u64)> {
 /// outside the lock. On `.Frozen` returns immediately without touching the allocator.
 @overflow(wrap)
 pub fn rt_prof_flush_thread(free_table: bool) {
-    if std.os.target_os() >= 2u8 || !rt_prof_active() { return () }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8 || std.os.target_os() == 4u8) || !rt_prof_active() { return () }
     if !prof_hook_enter() { prof_mark_incomplete(); return () }
     defer prof_hook_leave();
     let tbl: u64 = tls_get(TLS_PROF_SITES);
@@ -5724,7 +5724,7 @@ priv fn prof_emit_exit_to_fd(fd: i32, ctl: u64, max_spins: u64) {
     let eff_spins: u64 = if max_spins > PROF_EXIT_LOCK_BUDGET {
         PROF_EXIT_LOCK_BUDGET
     } else { max_spins };
-    let (lk, rem_spins): (ProfLockResult, u64) = if guard_ok && std.os.target_os() < 2u8 {
+    let (lk, rem_spins): (ProfLockResult, u64) = if guard_ok && (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) {
         prof_try_lock_u32_rem(root_at(ROOT_PROF_LOCK), eff_spins, .WithSleep)
     } else {
         (.Timeout, 0u64)
@@ -5812,11 +5812,11 @@ priv fn prof_emit_exit_to_fd(fd: i32, ctl: u64, max_spins: u64) {
 /// `ROOT_PROF_CTL`. Safe to call repeatedly; no-op when inactive or on non-POSIX targets.
 @overflow(wrap)
 pub fn profile_process_exit() {
-    if std.os.target_os() >= 2u8 { return () }
+    if (std.os.target_os() == 2u8 || std.os.target_os() == 3u8 || std.os.target_os() == 4u8) { return () }
     let ctl: u64 = rt_prof_try_late_init(false);
     let fd_word: u64 = ctl & PROF_CTL_FD_MASK;
     if fd_word <= 3u64 || fd_word > PROF_FD_MAX + 1u64 { return () }
-    if std.os.target_os() < 2u8 {
+    if (std.os.target_os() == 0u8 || std.os.target_os() == 1u8) {
         let owner_pid: u64 = std.rt.atomic_load_at<u64>(root_at(ROOT_PROF_EMITTED), std.sync.Ordering.Acquire) >> PROF_EMIT_PID_SHIFT;
         let cur_pid: i32 = provide { RtProfPosix } { RtProfPosix.getpid() };
         if owner_pid != 0u64 && (cur_pid <= 0i32 || cur_pid.to_u64() != owner_pid) { return () }

@@ -106,7 +106,7 @@ priv fn build_in_process_for(target: str, knob_suffix: str) -> InProcessMode nee
     if std.os.windows() || pt.is_coff() || pt.is_android() { return .Off }
     let knob = provide { std.sys.SystemEnv } { std.sys.env_knob(knob_suffix) } ?? ""
     if knob == "libllvm" { return .Explicit }
-    if !std.os.linux() || blood.drive_core.env_text("BLOOD_CC") != "" { return .Off }
+    if !(std.os.linux() || std.os.solace()) || blood.drive_core.env_text("BLOOD_CC") != "" { return .Off }
     if knob == "" { .Auto } else { .Off }
 }
 

@@ -331,13 +331,13 @@ pub shareable extern service std.os.Libc {
     fn unlink_cstr(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "unlink";
     fn rename(from: str, to: str) -> i32 fails { std.os.Errno } = "rename";
     fn rename_cstr(from: std.ffi.CStr, to: std.ffi.CStr) -> i32 fails { std.os.Errno } = "rename";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "solace")
     fn socket(domain: i32, ty: i32, proto: i32) -> i32 fails { std.os.Errno } = "socket";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "solace")
     fn connect(fd: i32, addr: std.os.SockAddrIn, len: u32) -> i32 fails { std.os.Errno } = "connect";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "solace")
     fn setsockopt(fd: i32, level: i32, name: i32, value: std.os.SockOpt, len: u32) -> i32 fails { std.os.Errno } = "setsockopt";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "solace")
     fn getsockopt(fd: i32, level: i32, name: i32, mut value: std.os.SockValue, mut len: std.os.SockLen) -> i32 fails { std.os.Errno } = "getsockopt";
     @target(os: "linux", os: "macos", os: "wasm", os: "solace")
     fn ioctl(fd: i32, request: u64, ...mut value: std.os.SockValue) -> i32 fails { std.os.Errno } = "ioctl";
@@ -345,19 +345,19 @@ pub shareable extern service std.os.Libc {
     fn poll(mut fds: std.os.PollBatch, nfds: std.ffi.CNfds, timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll";
     @target(os: "solace")
     fn poll64(mut fds: std.os.PollBatch64, nfds: std.ffi.CNfds, timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "solace")
     fn bind(fd: i32, addr: std.os.SockAddrIn, len: u32) -> i32 fails { std.os.Errno } = "bind";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "solace")
     fn listen(fd: i32, backlog: i32) -> i32 fails { std.os.Errno } = "listen";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "solace")
     fn accept(fd: i32, mut addr: std.os.SockAddrIn, mut len: std.os.SockLen) -> i32 fails { std.os.Errno } = "accept";
     /// Ends our side of stream socket `fd` (`how` 1, `std.os.SHUT_WR`): the peer reads what is
     /// queued, then a clean end of file.
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "solace")
     fn shutdown(fd: i32, how: i32) -> i32 fails { std.os.Errno } = "shutdown";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "solace")
     fn getsockname(fd: i32, mut addr: std.os.SockAddrIn, mut len: std.os.SockLen) -> i32 fails { std.os.Errno } = "getsockname";
-    @target(os: "linux", os: "macos", os: "wasm")
+    @target(os: "linux", os: "macos", os: "wasm", os: "solace")
     fn getpeername(fd: i32, mut addr: std.os.SockAddrIn, mut len: std.os.SockLen) -> i32 fails { std.os.Errno } = "getpeername";
 }
 

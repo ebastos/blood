@@ -270,9 +270,13 @@ pub shareable extern service std.sys.ProcSys {
     @target(os = "linux", os = "macos", os = "solace")
     fn actions_dup(mut actions: std.sys.SpawnActions, from: i32, to: i32) -> i32 = "posix_spawn_file_actions_adddup2";
     /// Makes `path` the child's working directory, leaving this process where it is (Darwin only;
-    /// call [[std.sys.actions_dir]] for portable Linux/macOS handling).
+    /// call [[std.sys.actions_dir]] for portable Linux/macOS/Solace handling).
     @target(os = "macos")
     fn actions_dir(mut actions: std.sys.SpawnActions, path: str) -> i32 fails { std.os.Errno } = "posix_spawn_file_actions_addchdir_np";
+    /// Solace `posix_spawn_file_actions_addchdir` returning `0` or a negative Haiku `status_t`
+    /// (`EINVAL`/`ENOMEM`); callers normalize via [[std.rt.rt_haiku_status_to_errno]].
+    @target(os = "solace")
+    fn solace_actions_dir(mut actions: std.sys.SpawnActions, path: str) -> i32 = "posix_spawn_file_actions_addchdir";
     @target(os = "linux", os = "macos", os = "solace")
     fn pipe(mut fds: std.sys.PipePair) -> i32 fails { std.os.Errno } = "pipe";
     /// `pipe` with `flags` set on both ends as it makes them. Called on Linux only: Darwin's headers

@@ -167,7 +167,7 @@ priv fn proof_declines_linux_clang_rt_for_host(
 /// targets, and rejects COFF targets of any OS other than Windows because the linker, `LIB` and
 /// CRT probes below all read Windows conventions.
 priv fn link_proof_target_supported(profile: compiler.TargetProfile, env: compiler.ParsedEnv) -> bool {
-    if profile.obj_format is .Elf && (env is .Musl || profile.os is .Android) { return false }
+    if profile.obj_format is .Elf && (env is .Musl || profile.os is .Android || profile.os is .Solace) { return false }
     !(profile.is_coff() && !profile.is_windows())
 }
 

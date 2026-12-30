@@ -738,10 +738,11 @@ priv fn os_prune_match_guard(run_foreign: bool) -> u8 {
             if run_foreign { let _ = provide { OsPruneWindowsOnly } { OsPruneWindowsOnly.probe() } }
             2u8
         }
-        .Wasm | .Solace => {
+        .Wasm => {
             if run_foreign { let _ = provide { OsPruneWasmOnly } { OsPruneWasmOnly.probe() } }
             3u8
         }
+        .Solace => 4u8
     }
 }
 

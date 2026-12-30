@@ -40,7 +40,7 @@ priv struct LibllvmDlInfo {
 
 /// The libc calls `libllvm` finds libLLVM through on POSIX. Intentionally NOT `shareable` so
 /// `PoolTasks` workers can never call `libllvm_load` or `libllvm_ensure_target` concurrently.
-@target(os: "linux", os: "macos")
+@target(os: "linux", os: "macos", os: "solace")
 priv extern service LibllvmOs {
     fn dlopen(path: str, flags: i32) -> u64 = "dlopen";
     fn dlclose(handle: u64) -> i32 = "dlclose";
@@ -99,12 +99,16 @@ priv fn libllvm_win_load_flags(path: str) -> u32 {
 priv const LIBLLVM_F_DUPFD_CLOEXEC: i32 = 1030i32
 priv const LIBLLVM_RTLD_DI_LINKMAP: i32 = 2i32
 priv const LIBLLVM_DLOPEN_FD_MAX_TRIES: u64 = 1024u64
-/// POSIX `dlopen` flag constants (Linux `RTLD_NOLOAD=4, RTLD_GLOBAL=256`; macOS `16, 8`).
+/// POSIX `dlopen` flag constants:
+/// - Linux: `RTLD_LAZY=1`, `RTLD_NOW=2`, `RTLD_NOLOAD=4`, `RTLD_GLOBAL=256`, `RTLD_DEFAULT=0`.
+/// - macOS: `RTLD_LAZY=1`, `RTLD_NOW=2`, `RTLD_NOLOAD=16`, `RTLD_GLOBAL=8`, `RTLD_DEFAULT=-2`.
+/// - Solace: `RTLD_LAZY=0`, `RTLD_NOW=1`, `RTLD_NOLOAD=4`, `RTLD_GLOBAL=2`, `RTLD_DEFAULT=0`.
 priv const LIBLLVM_RTLD_LAZY: i32 = 1i32
 priv const LIBLLVM_RTLD_NOW: i32 = 2i32
-priv fn libllvm_rtld_default() -> u64 { if std.os.linux() { 0u64 } else { 0xFFFF_FFFF_FFFF_FFFEu64 } }
-priv fn libllvm_rtld_global() -> i32 { if std.os.linux() { 256i32 } else { 8i32 } }
-priv fn libllvm_rtld_noload() -> i32 { if std.os.linux() { 4i32 } else { 16i32 } }
+priv fn libllvm_rtld_now() -> i32 { if std.os.solace() { 1i32 } else { LIBLLVM_RTLD_NOW } }
+priv fn libllvm_rtld_default() -> u64 { if std.os.linux() || std.os.solace() { 0u64 } else { 0xFFFF_FFFF_FFFF_FFFEu64 } }
+priv fn libllvm_rtld_global() -> i32 { if std.os.solace() { 2i32 } else if std.os.linux() { 256i32 } else { 8i32 } }
+priv fn libllvm_rtld_noload() -> i32 { if std.os.linux() || std.os.solace() { 4i32 } else { 16i32 } }
 
 /// Looks up `LLVM<name>` in handle `h`, returning `0` if absent. Branches directly on
 /// `std.os.target() == std.os.Os.Windows` so `prune_target_blocks` drops POSIX symbols on Windows and Win32
@@ -543,7 +547,8 @@ priv fn libllvm_posix_open_first(path: str) -> LibllvmOpenAttempt needs { std.os
             }
             probed
         } else {
-            provide { LibllvmOs } { LibllvmOs.dlopen(req_key.canonical, LIBLLVM_RTLD_LAZY | libllvm_rtld_noload()) }
+            let probe_flags = (if std.os.solace() { libllvm_rtld_now() } else { LIBLLVM_RTLD_LAZY }) | libllvm_rtld_noload()
+            provide { LibllvmOs } { LibllvmOs.dlopen(req_key.canonical, probe_flags) }
         }
         if h == 0u64 || h == anywhere {
             return LibllvmOpenAttempt.FailedClean { err: LlvmFault { msg: "libLLVM at $loaded_path is already loaded; refusing to load $path" } }
@@ -566,7 +571,7 @@ priv fn libllvm_posix_open_first(path: str) -> LibllvmOpenAttempt needs { std.os
         // Keep the single pinned `RTLD_NOLOAD` refcount on success; drop it on bind failure.
         return libllvm_finish_open(h, move req_key, path, false)
     }
-    let flags = (if std.os.linux() { LIBLLVM_RTLD_NOW } else { LIBLLVM_RTLD_LAZY }) | libllvm_rtld_global()
+    let flags = (if std.os.linux() || std.os.solace() { libllvm_rtld_now() } else { LIBLLVM_RTLD_LAZY }) | libllvm_rtld_global()
     let opened: u64 = match libllvm_dlopen_checked(req_key.canonical, flags, req_key, path) {
         .Handle { handle } => handle
         .Refused { err } => return LibllvmOpenAttempt.FailedClean { err }

@@ -329,7 +329,7 @@ priv fn net_linux_set_send_timeout(raw: i32, ns: u64) fails { std.os.Errno } {
 /// Private libc seam for Linux `accept4(2)` (via `syscall(2)` so Darwin `-O0` links carry zero
 /// undefined `_accept4` symbol), Linux `setsockopt(2)` with a `struct timeval`, and POSIX `send(2)`
 /// (present on Linux and Darwin).
-@target(os: "linux", os: "macos", os: "wasm")
+@target(os: "linux", os: "macos", os: "wasm", os: "solace")
 priv shareable extern service NetSys {
     @target(os: "linux")
     fn accept4_syscall(
@@ -342,11 +342,11 @@ priv shareable extern service NetSys {
     @target(os: "linux")
     fn setsockopt_timeval(fd: i32, level: i32, name: i32, value: std.os.SockValue, len: u32) -> i32 fails { std.os.Errno } = "setsockopt";
     fn send(fd: i32, buf: [u8], flags: i32) -> i64 fails { std.os.Errno } = "send";
-    @target(os: "linux", os: "macos")
+    @target(os: "linux", os: "macos", os: "solace")
     fn recv(fd: i32, mut buf: [u8], flags: i32) -> i64 fails { std.os.Errno } = "recv";
-    @target(os: "linux", os: "macos")
+    @target(os: "linux", os: "macos", os: "solace")
     fn sendto(fd: i32, buf: [u8], flags: i32, addr: std.os.SockAddrIn, addrlen: u32) -> i64 fails { std.os.Errno } = "sendto";
-    @target(os: "linux", os: "macos")
+    @target(os: "linux", os: "macos", os: "solace")
     fn recvfrom(fd: i32, mut buf: [u8], flags: i32, mut addr: std.os.SockAddrIn, mut addrlen: std.os.SockLen) -> i64 fails { std.os.Errno } = "recvfrom";
 }
 

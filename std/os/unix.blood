@@ -90,9 +90,9 @@ priv struct UnixFdPair {
 /// service on Windows and Wasm.
 @target(os: "linux", os: "macos", os: "solace")
 priv shareable extern service UnixSys {
-    @target(os: "linux", os: "macos") fn bind_unix(fd: i32, addr: UnixAddress, len: u32) -> i32 fails { std.os.Errno } = "bind";
-    @target(os: "linux", os: "macos") fn connect_unix(fd: i32, addr: UnixAddress, len: u32) -> i32 fails { std.os.Errno } = "connect";
-    @target(os: "linux", os: "macos") fn socketpair_unix(domain: i32, kind: i32, protocol: i32, mut fds: UnixFdPair) -> i32 fails { std.os.Errno } = "socketpair";
+    @target(os: "linux", os: "macos", os: "solace") fn bind_unix(fd: i32, addr: UnixAddress, len: u32) -> i32 fails { std.os.Errno } = "bind";
+    @target(os: "linux", os: "macos", os: "solace") fn connect_unix(fd: i32, addr: UnixAddress, len: u32) -> i32 fails { std.os.Errno } = "connect";
+    @target(os: "linux", os: "macos", os: "solace") fn socketpair_unix(domain: i32, kind: i32, protocol: i32, mut fds: UnixFdPair) -> i32 fails { std.os.Errno } = "socketpair";
     fn fchmodat_unix(dirfd: i32, name: str, mode: u32, flags: i32) -> i32 fails { std.os.Errno } = "fchmodat";
     fn geteuid() -> u32 = "geteuid";
     fn getegid() -> u32 = "getegid";

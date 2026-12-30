@@ -581,7 +581,16 @@ pub fn cc_resolve_for_target(cc_path: str, target: Target) -> str needs { std.os
         return cc_path.clone()
     }
     let is_wasm = target.obj_format() is compiler.ObjFormat.Wasm
-    if !is_wasm && !target.is_android() { return cc_path.clone() }
+    if !is_wasm && !target.is_android() {
+        if std.os.solace() && target.os() is compiler.TargetOsKind.Solace && cc_is_bare_default(cc_path) {
+            if link_first_in_dirs_style(["/boot/system/bin"], "clang", host_path_style()) is .None {
+                if link_first_in_dirs_style(["/boot/system/bin"], "gcc", host_path_style()) is .Some(gcc) {
+                    return gcc
+                }
+            }
+        }
+        return cc_path.clone()
+    }
     if cc_is_bare_default(cc_path) { return cc_program_for(target) }
     cc_path.clone()
 }

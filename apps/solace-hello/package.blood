@@ -1,15 +1,8 @@
-/// B1 smoke test: a `solace-x64` hello (`blood build --target solace-x64`).
-/// `solace_abi.c` defines the two Haiku ABI marker globals Solace's runtime_loader
-/// requires and errno/auxv shims for the Linux-shaped symbols the Linux-tagged std
-/// branches reference (see `docs/design/blood-b1-hello.md` in the Solace tree).
+/// B1 smoke test: a pure-`std` zero-FFI `solace-x64` hello (`blood build --target solace-x64`).
+/// The Solace runtime archive (`libblood_solace_rt.a`) and `libroot.so` are auto-linked by the
+/// compiler toolchain.
 Package {
     name: "solace_hello"
     src: "."
     entry: "solace_hello.main"
-    ffi: Ffi {
-        solace: Link {
-            c_sources: ["solace_abi.c"]
-            libs: ["root"]
-        }
-    }
 }

@@ -43,7 +43,7 @@ pub fn std.sys.env_knob(suffix: str) -> std.Option<str> needs { std.sys.Env } {
 /// `std/os.blood` so non-UTF-8 values do not trap at the FFI boundary).
 /// Not `shareable`: reading the process environment races a foreign `setenv`, so anything that
 /// reaches this service stays on one thread.
-@target(os = "linux", os = "macos", os = "wasm")
+@target(os = "linux", os = "macos", os = "wasm", os = "solace")
 pub extern service std.sys.EnvSys {
     fn getenv(name: str) -> std.Option<str> = "getenv";
     fn getenv_cstr(name: std.ffi.CStr) -> std.Option<str> = "getenv";
@@ -357,7 +357,7 @@ priv fn write_stdio_no_sigpipe(output: StdioOutput, bytes: [u8]) fails { std.sys
 }
 
 /// Terminal-query call `std.sys.SystemStdio.is_tty` makes (`isatty(3)`).
-@target(os = "linux", os = "macos", os = "wasm")
+@target(os = "linux", os = "macos", os = "wasm", os = "solace")
 priv shareable extern service std.sys.StdioSys {
     fn isatty(fd: i32) -> i32 = "isatty";
 }

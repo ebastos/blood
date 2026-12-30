@@ -1,16 +1,10 @@
 /// B3 cross-target CLI smoke program for `solace-x64` (see
-/// `docs/design/blood-b3-compiler.md` in the Solace tree): a small
+/// `docs/design/blood-b3-compiler.md` in the Solace tree): a pure-`std` zero-FFI
 /// args/env/fs/fs_read/clock/text-formatting CLI built for both the host Linux
-/// target and `solace-x64` so the two outputs can be diffed. `solace_abi.c`
-/// forwards `#include "../../std/rt/solace/solace_abi.c"` until solace-rt auto-links.
+/// target and `solace-x64` so the two outputs can be diffed.
 Package {
     name: "solace_cli"
     src: "."
     entry: "solace_cli.main"
-    ffi: Ffi {
-        solace: Link {
-            c_sources: ["solace_abi.c"]
-            libs: ["root"]
-        }
-    }
+    ffi: Ffi {}
 }

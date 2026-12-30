@@ -1720,7 +1720,7 @@ pub fn cpu_count() -> u64 {
         return 1u64
     }
     let granted: u64 = affinity_cpus();
-    let key: i32 = if std.os.linux() { 84i32 } else { 58i32 };
+    let key: i32 = if std.os.solace() { 35i32 } else if std.os.linux() { 84i32 } else { 58i32 };
     let cores: i64 = if granted != 0u64 { granted.to_i64() } else { provide { ThreadSys } { ThreadSys.config(key) } };
     let fresh: u64 = if cores < 1 { 1u64 } else { cores.to_u64() };
     if cores >= 1 { pool_st(root_at(ROOT_POOL_CPUS), fresh) }
@@ -2960,7 +2960,7 @@ pub fn pool_reap_one_retired(page: u64) -> bool {
         return false
     }
     let os: u8 = std.os.target_os();
-    if os < 2 {
+    if os == 0 || os == 1 || os == 4 {
         let me: u64 = provide { ThreadSys } { ThreadSys.self_id() };
         if h == me {
             let _ = pool_retired_push(page, h);
@@ -3126,7 +3126,7 @@ priv fn pool_exit_reap_unlock(page: u64) {
 @overflow(wrap)
 priv fn pool_exit_push_self(page: u64, wh: u64) -> bool {
     let os: u8 = std.os.target_os();
-    if os < 2 {
+    if os == 0 || os == 1 || os == 4 {
         let h: u64 = provide { ThreadSys } { ThreadSys.self_id() };
         pool_retired_push_or_make_room(page, h)
     } else if os == 2 {

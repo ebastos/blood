@@ -713,28 +713,28 @@ priv fn spawn_child_with_mode(
             std.os.Errno { code } => fail std.sys.io_of(code, cmd.program),
         }
     } else {
-        let init: i32 = std.sys.ProcSys.actions_init(mut child.actions);
+        let init: i32 = solace_norm_spawn_rc(std.sys.ProcSys.actions_init(mut child.actions));
         if init != 0 {
             fail std.sys.io_of(init, cmd.program)
         };
         child.actions_live = true;
-        let in_rc: i32 = match stdin_mode {
+        let in_rc: i32 = solace_norm_spawn_rc(match stdin_mode {
             SpawnStdin.Inherit => 0,
             SpawnStdin.Null => std.sys.ProcSys.actions_open(mut child.actions, 0, "/dev/null", std.os.O_RDONLY, 0),
             SpawnStdin.Pipe { raw } => std.sys.ProcSys.actions_dup(mut child.actions, raw, 0),
-        };
+        });
         if in_rc != 0 {
             fail std.sys.io_of(in_rc, cmd.program)
         };
-        let out_rc: i32 = stream_action(mut child, cmd.stdout, 1);
+        let out_rc: i32 = solace_norm_spawn_rc(stream_action(mut child, cmd.stdout, 1));
         if out_rc != 0 {
             fail std.sys.io_of(out_rc, named_stream(cmd.stdout, cmd.program))
         };
-        let err_rc: i32 = if share_file || (cmd.stderr is std.sys.Stream.MergeStdout) {
+        let err_rc: i32 = solace_norm_spawn_rc(if share_file || (cmd.stderr is std.sys.Stream.MergeStdout) {
             std.sys.ProcSys.actions_dup(mut child.actions, 1, 2)
         } else {
             stream_action(mut child, cmd.stderr, 2)
-        };
+        });
         if err_rc != 0 {
             fail std.sys.io_of(err_rc, named_stream(cmd.stderr, cmd.program))
         };
@@ -795,6 +795,15 @@ priv fn spawn_child_with_mode(
 /// group (and setting its initial signal mask for `SpawnGroup.Masked`): returns `0` or the failing
 /// `errno`.
 ///
+/// Normalize a `posix_spawn*` return code on Solace (negative Haiku `status_t` → POSIX errno).
+priv fn solace_norm_spawn_rc(rc: i32) -> i32 {
+    if std.os.target() is .Solace && rc < 0i32 {
+        std.rt.rt_haiku_status_to_errno(rc)
+    } else {
+        rc
+    }
+}
+
 /// Starts the child through `posix_spawnp`, answering `0` or a POSIX errno. On Solace the raw
 /// return is normalized: a positive value is already a POSIX errno from libroot's fork path,
 /// and a negative one is a Haiku `status_t` from its load-image path.
@@ -814,7 +823,6 @@ priv fn spawn_call(
     };
     try {
         std.sys.ProcSys.spawn_attrs(mut pid, path, actions, attrs, argv, envp)?
-        0i32
     } catch {
         std.os.Errno { code } => code,
     }
@@ -849,18 +857,18 @@ priv fn spawn_in(mut pid: std.sys.SpawnPid, path: str, actions: std.sys.SpawnAct
         return spawn_call(mut pid, path, acts, Option.None, argv, envp)
     };
     let attrs: std.sys.SpawnAttrs = std.sys.SpawnAttrs { words: [0; 48] };
-    let init: i32 = std.sys.ProcSys.attrs_init(mut attrs);
+    let init: i32 = solace_norm_spawn_rc(std.sys.ProcSys.attrs_init(mut attrs));
     if init != 0 {
         return init
     };
-    let flags: i32 = std.sys.ProcSys.attrs_flags(mut attrs, attr_flags);
-    let pgroup: i32 = if flags != 0 || pgroup_flag == 0i16 { flags } else { std.sys.ProcSys.attrs_pgroup(mut attrs, 0) };
+    let flags: i32 = solace_norm_spawn_rc(std.sys.ProcSys.attrs_flags(mut attrs, attr_flags));
+    let pgroup: i32 = if flags != 0 || pgroup_flag == 0i16 { flags } else { solace_norm_spawn_rc(std.sys.ProcSys.attrs_pgroup(mut attrs, 0)) };
     let masked: i32 = if pgroup != 0 {
         pgroup
     } else if child_mask is Option.Some(mask) {
         let m: std.sys.SigSet = mask;
         m.words[0] = m.words[0] & (~held.unblock);
-        std.sys.ProcSys.attrs_sigmask(mut attrs, mut m)
+        solace_norm_spawn_rc(std.sys.ProcSys.attrs_sigmask(mut attrs, mut m))
     } else {
         0
     };
@@ -869,7 +877,7 @@ priv fn spawn_in(mut pid: std.sys.SpawnPid, path: str, actions: std.sys.SpawnAct
     } else {
         let d: std.sys.SigSet = std.sys.SigSet { words: [0; 16] };
         d.words[0] = sigdef_bits;
-        std.sys.ProcSys.attrs_sigdefault(mut attrs, mut d)
+        solace_norm_spawn_rc(std.sys.ProcSys.attrs_sigdefault(mut attrs, mut d))
     };
     let set: std.sys.SpawnAttrs = attrs;
     let rc: i32 = if defaulted != 0 {

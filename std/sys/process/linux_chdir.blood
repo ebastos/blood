@@ -143,6 +143,13 @@ pub fn std.sys.actions_dir(mut actions: std.sys.SpawnActions, path: str) -> i32 
     if std.os.target() is .MacOs {
         return try { std.sys.ProcSys.actions_dir(mut actions, path)? } catch { std.os.Errno { code } => code }
     }
+    if std.os.target() is .Solace {
+        if has_nul(path) { return std.os.EINVAL }
+        let rc: i32 = std.sys.ProcSys.solace_actions_dir(mut actions, path)
+        if rc == 0i32 { return 0i32 }
+        if rc > 0i32 { return rc }
+        return std.rt.rt_haiku_status_to_errno(rc)
+    }
     std.os.ENOSYS
 }
 

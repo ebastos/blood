@@ -64,9 +64,9 @@ pub shareable extern service std.rt.RtSys {
     /// slabs pass `SLAB_MADV_RELEASE` for a whole slab whose pages may go.
     @target(os: "linux", os: "macos", os: "solace") priv fn madvise(addr: u64, bytes: u64, advice: i32) -> i32 = "madvise";
     /// Looks up optional libc symbol `name` in `handle`, returning its address or `0`.
-    @target(os: "linux", os: "macos") priv fn dlsym(handle: u64, name: str) -> u64 = "dlsym";
+    @target(os: "linux", os: "macos", os: "solace") priv fn dlsym(handle: u64, name: str) -> u64 = "dlsym";
     /// Takes this thread's pending dynamic-linker error message (`0` when there is none), clearing it.
-    @target(os: "linux", os: "macos") priv fn dlerror() -> u64 = "dlerror";
+    @target(os: "linux", os: "macos", os: "solace") priv fn dlerror() -> u64 = "dlerror";
     /// Calls glibc `int malloc_trim(size_t pad)` resolved via [[dlsym]], so macOS and musl links
     /// carry zero undefined `malloc_trim` symbol.
     @target(os: "linux") @indirect priv fn call_malloc_trim(fp: u64, pad: u64) -> i32;
@@ -1047,7 +1047,7 @@ pub fn std.rt.trim_heap() -> bool {
             let heap: u64 = std.rt.WinRtSys.get_process_heap();
             heap != 0u64 && std.rt.WinRtSys.heap_compact(heap, 0u32) != 0u64
         }
-    } else if std.os.target_os() == 3u8 {
+    } else if std.os.target_os() == 3u8 || std.os.target_os() == 4u8 {
         false
     } else {
         let fp: u64 = malloc_trim_fp();

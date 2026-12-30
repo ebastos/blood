@@ -1,0 +1,73 @@
+/// Unit tests for Solace Clang-free direct `ld.lld` linking helpers (`solace.blood`).
+namespace blood.drive_core;
+
+test "solace_libroot_dir_from validates absolute paths and host default" {
+    assert solace_libroot_dir_from("", false) == .Ok("")
+    assert solace_libroot_dir_from("   ", true) == .Ok("/boot/system/lib")
+    assert solace_libroot_dir_from("  /opt/solace/lib  ", false) == .Ok("/opt/solace/lib")
+    assert solace_libroot_dir_from("relative/lib", false) is .Err(_)
+    assert solace_libroot_dir_from("./lib", true) is .Err(_)
+}
+
+test "solace_filter_abs_dirs drops relative PATH entries such as dot" {
+    let filtered = solace_filter_abs_dirs([".", "", "rel/bin", "/boot/system/bin", "/usr/bin"])
+    assert filtered == ["/boot/system/bin", "/usr/bin"]
+}
+
+test "solace_push_ld_flag strips -pthread and unwraps -Wl flags" {
+    let out: Vec<str> = []
+    solace_push_ld_flag(mut out, "-pthread", false)
+    solace_push_ld_flag(mut out, "-Wl,-pthread,-rpath,/opt/lib", false)
+    solace_push_ld_flag(mut out, "-Wl,-s,-z,now", true)
+    solace_push_ld_flag(mut out, "-s", true)
+    solace_push_ld_flag(mut out, "-s", false)
+    assert out == ["-rpath", "/opt/lib", "-z", "now", "-s"]
+}
+
+test "solace_direct_lld_argv emits release DT_RELR opt-out, --icf=safe, ABI exports, and libnetwork as-needed" {
+    let dev_plan = LinkPlan { objects: [], target: SOLACE_X64, purpose: EmitPurpose.Dev, out_path: "/tmp/app" }
+    let dev_argv = solace_direct_lld_argv(dev_plan, LinkInputs {}, "/tmp/r.rsp", "/tmp/out", .Some("/opt/sol/libblood_solace_rt.a"), "/opt/sol")
+    assert dev_argv.contains("-e") && dev_argv.contains("_start")
+    assert dev_argv.contains("--no-dynamic-linker")
+    assert dev_argv.contains("-u") && dev_argv.contains("_gSharedObjectHaikuVersion") && dev_argv.contains("_gSharedObjectHaikuABI")
+    assert dev_argv.contains("/opt/sol/libblood_solace_rt.a")
+    assert dev_argv.contains("-L/opt/sol")
+    assert dev_argv.contains("-l:libroot.so")
+    assert dev_argv.contains("--as-needed") && dev_argv.contains("-l:libnetwork.so")
+    assert !dev_argv.contains("nopack-relative-relocs")
+    assert !dev_argv.contains("--icf=safe")
+
+    let rel_plan = LinkPlan { objects: [], target: SOLACE_X64, purpose: EmitPurpose.Release, out_path: "/tmp/app" }
+    let rel_argv = solace_direct_lld_argv(rel_plan, LinkInputs { ld_flags: ["-pthread"] }, "/tmp/r.rsp", "/tmp/out", .Some("/opt/sol/libblood_solace_rt.a"), "/opt/sol")
+    assert rel_argv.contains("nopack-relative-relocs")
+    assert rel_argv.contains("--icf=safe")
+    assert rel_argv.contains("-s")
+    assert !rel_argv.contains("-pthread")
+}
+
+test "solace_find_lld_in ignores relative PATH entries even when they hold executable ld.lld" {
+    if std.os.windows() { return }
+    provide { std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs } {
+        let td = std.r#test.TempDir.with_prefix("solace-lld-abs")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = std.r#test.TempDir.path(td)
+        let fake_lld = path_join_sep(dir, "ld.lld")
+        std.sys.Fs.write(fake_lld, b"#!/bin/sh\nexit 0\n")?
+        let fd = std.os.open(fake_lld, std.os.O_RDONLY, 0u32)?
+        let chmod_ok = try {
+            std.os.fchmod(fd.borrow().raw_fd(), 0o755u32)?
+            true
+        } catch {
+            std.os.Errno { .. } => false,
+        }
+        std.os.close_quiet(move fd)
+        assert chmod_ok
+        let found = solace_find_lld_in(dir, [dir.clone()])
+        assert found == .Some(fake_lld)
+        let non_exec = path_join_sep(dir, "ld.lld-23")
+        std.sys.Fs.write(non_exec, b"not executable\n")?
+        assert !host_tool_candidate_executable(non_exec, .Posix)
+        let rel_filtered = solace_filter_abs_dirs([".", "relative/dir"])
+        assert rel_filtered.len() == 0u64
+    }
+}

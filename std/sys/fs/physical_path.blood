@@ -156,7 +156,7 @@ pub fn std.os.physical_path(path: str) -> str needs { std.os.Libc } fails { std.
         physical_path_darwin(path)?
     } else if std.os.target() is .Windows {
         physical_path_windows(path)?
-    } else if std.os.linux() {
+    } else if std.os.linux() || std.os.solace() {
         physical_path_linux(path)?
     } else {
         fail std.os.Errno { code: std.os.ENOSYS }

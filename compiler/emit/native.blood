@@ -479,8 +479,13 @@ priv fn native_plan_for_target(
     target: blood.drive_core.Target,
     purpose: blood.drive_core.EmitPurpose,
 ) -> NativePlan needs { std.os.Libc } fails { NativeFault } {
-    let target_flag = cc_target_flag_for_identity(cc, target)
     let eff_cc = blood.drive_core.cc_resolve_for_target(cc_path, target)
+    let raw_flag = cc_target_flag_for_identity(cc, target)
+    let target_flag = if std.os.solace() && target.os() is compiler.TargetOsKind.Solace && !blood.drive_core.link_cc_is_clang(eff_cc) {
+        ""
+    } else {
+        raw_flag
+    }
     let plan = NativePlan.for_spec(spec, objs_dir, eff_cc, cc_identity_for_target(cc, target), target_flag, purpose)
     native_plan_with_musl_headers(move plan, target)?
 }

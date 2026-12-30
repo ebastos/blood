@@ -1088,12 +1088,18 @@ pub struct std.os.SelfBuf {
     bytes: [u8; 1024],
 }
 
+/// Solace `image_info` (`<os/kernel/image.h>`): `1104` bytes on x86_64 (`type: i32` at byte 4,
+/// `name: [u8; 1024]` at byte 48, `B_APP_IMAGE == 1`).
+@repr(C)
+priv struct std.os.SolaceImageInfo {
+    bytes: [u8; 1104],
+}
+
 /// The one process call C answers for std.os directly: Darwin's own way of naming the running
-/// program. A Linux build never runs it (`std.os.linux()` gates the call) but still names the
-/// symbol at link, so the emitter's Darwin-only stub list carries it
-/// (`compiler/llvm/llvm_runtime_c.blood`).
+/// program, and Solace's `_get_next_image_info` for walking loaded images to find `B_APP_IMAGE`.
 priv shareable extern service std.os.ProcSys {
     @target(os = "macos") fn exec_path(mut buf: std.os.SelfBuf, mut size: u32) -> i32 = "_NSGetExecutablePath";
+    @target(os = "solace") fn next_image_info(team: i32, mut cookie: i32, mut info: std.os.SolaceImageInfo, size: u64) -> i32 = "_get_next_image_info";
 }
 
 /// The place of the first NUL among `b`'s bytes, or none: `_NSGetExecutablePath` writes no
@@ -1122,6 +1128,37 @@ pub fn std.os.self_path() -> str needs { std.os.Libc } fails { std.os.Errno } {
         std.rt.win_self_path()?
     } else if std.os.linux() {
         read_link_text("/proc/self/exe")?
+    } else if std.os.solace() {
+        let cookie: i32 = 0i32
+        let info: std.os.SolaceImageInfo = std.os.SolaceImageInfo { bytes: [0; 1104] }
+        loop {
+            let rc: i32 = provide { std.os.ProcSys } {
+                std.os.ProcSys.next_image_info(0i32, mut cookie, mut info, 1104u64)
+            }
+            if rc != 0i32 { fail std.os.Errno { code: std.os.ENOENT } }
+            let kind: i32 = info.bytes[4].to_i32()
+                | (info.bytes[5].to_i32() << 8i32)
+                | (info.bytes[6].to_i32() << 16i32)
+                | (info.bytes[7].to_i32() << 24i32)
+            if kind == 1i32 {
+                let end: Option<u64> = for i in 0u64..1024u64 {
+                    if info.bytes[48u64 + i] == 0u8 { break Option.Some(i) }
+                } else {
+                    Option.None
+                }
+                let Option.Some(at) = end else { fail std.os.Errno { code: std.os.EINVAL } }
+                let raw: str = provide { Arena } {
+                    let buf: [u8] = std.slice.new<u8>(at, 0)
+                    for i in 0u64..at { buf[i] = info.bytes[48u64 + i] }
+                    try {
+                        std.bytes.to_str(buf)?
+                    } catch {
+                        std.Malformed { at: _ } => fail std.os.Errno { code: std.os.EINVAL },
+                    }
+                }
+                break self_path_canonicalize(raw)
+            }
+        }
     } else if std.os.target() is .MacOs {
         let b: std.os.SelfBuf = std.os.SelfBuf { bytes: [0; 1024] };
         let size: u32 = std.os.SELF_BUF_LEN;

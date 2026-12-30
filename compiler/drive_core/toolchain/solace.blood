@@ -1,0 +1,241 @@
+/// Solace x86_64 Clang-free direct `ld.lld` linking and auto-linked runtime archive discovery.
+///
+/// Pure-`std` Solace packages (including `blood.drive.main` and the Solace host tools) need no
+/// `ffi` manifest block: image links automatically pull in `libblood_solace_rt.a` (with `-u` for
+/// the two Haiku ABI marker globals so `--gc-sections` retains them even for an empty `main`),
+/// `-l:libroot.so`, and `--as-needed -l:libnetwork.so`.
+namespace blood.drive_core;
+
+/// Regular-file existence probe for Solace non-executable artifacts (archives, shared libs).
+priv fn solace_file_exists(path: str) -> bool needs { std.os.Libc } {
+    if path == "" || !path.starts_with("/") { return false }
+    let ok = try {
+        let st = std.os.stat_bytes(path)?
+        std.sys.stat_meta(st).kind is .File
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+    ok
+}
+
+/// Absolute directory containing the running `blood` executable, or `""` if unavailable or relative.
+priv fn solace_self_dir() -> str needs { std.os.Libc } {
+    let exe = (try std.os.self_path()).ok() ?? ""
+    if exe == "" || !exe.starts_with("/") { return "" }
+    let dir = path_parent_dir(exe)
+    if dir.starts_with("/") { dir } else { "" }
+}
+
+/// Pure helper validating `BLOOD_SOLACE_LIBROOT` (rejecting relative values even for zero-FFI
+/// packages), falling back to `/boot/system/lib` on a native Solace host.
+priv fn solace_libroot_dir_from(raw: str, is_solace_host: bool) -> Result<str, str> {
+    let trimmed = raw.trim()
+    if trimmed != "" {
+        if !trimmed.starts_with("/") {
+            return .Err("BLOOD_SOLACE_LIBROOT must be an absolute directory path (got '$trimmed')")
+        }
+        return .Ok(trimmed.clone())
+    }
+    if is_solace_host { return .Ok("/boot/system/lib") }
+    .Ok("")
+}
+
+/// Validated directory holding Solace `libroot.so` / `libnetwork.so`, failing with a message if
+/// `BLOOD_SOLACE_LIBROOT` is set to a relative path.
+pub fn solace_libroot_dir_checked() -> Result<str, str> needs { std.os.Libc } {
+    solace_libroot_dir_from(env_text("BLOOD_SOLACE_LIBROOT"), std.os.solace())
+}
+
+/// Trimmed absolute directory holding Solace `libroot.so` / `libnetwork.so`:
+/// `$BLOOD_SOLACE_LIBROOT` when set and absolute, else `/boot/system/lib` on a native Solace host,
+/// else `""`.
+pub fn solace_libroot_dir() -> str needs { std.os.Libc } {
+    match solace_libroot_dir_checked() {
+        .Ok(dir) => dir,
+        .Err(_) => "",
+    }
+}
+
+/// Whether `libroot.so` exists in `libroot` or any package-supplied `input_lib_dirs`.
+pub fn solace_libroot_has_so(libroot: str, input_lib_dirs: Vec<str>) -> bool needs { std.os.Libc } {
+    if libroot != "" && solace_file_exists(path_join_sep(libroot, "libroot.so")) {
+        return true
+    }
+    for d in input_lib_dirs {
+        if d.starts_with("/") && solace_file_exists(path_join_sep(d, "libroot.so")) {
+            return true
+        }
+    }
+    false
+}
+
+/// Locate `libblood_solace_rt.a` (absolute paths only):
+/// 1. `<BLOOD_SOLACE_LIBROOT>/libblood_solace_rt.a` (when `BLOOD_SOLACE_LIBROOT` is absolute)
+/// 2. `<self_dir>/lib/libblood_solace_rt.a` (native Solace bundle layout)
+/// 3. `<parent(self_dir)>/lib/libblood_solace_rt.a`
+/// 4. `/boot/system/lib/libblood_solace_rt.a`
+pub fn solace_rt_archive_path() -> Option<str> needs { std.os.Libc } {
+    let libroot = solace_libroot_dir()
+    if libroot != "" && libroot.starts_with("/") {
+        let cand = path_join_sep(libroot, "libblood_solace_rt.a")
+        if solace_file_exists(cand) { return .Some(cand) }
+    }
+    let self_dir = solace_self_dir()
+    if self_dir != "" && self_dir.starts_with("/") {
+        let c1 = path_join_sep(path_join_sep(self_dir, "lib"), "libblood_solace_rt.a")
+        if solace_file_exists(c1) { return .Some(c1) }
+        let parent = path_parent_dir(self_dir)
+        if parent != "" && parent.starts_with("/") {
+            let c2 = path_join_sep(path_join_sep(parent, "lib"), "libblood_solace_rt.a")
+            if solace_file_exists(c2) { return .Some(c2) }
+        }
+    }
+    let sys = "/boot/system/lib/libblood_solace_rt.a"
+    if solace_file_exists(sys) { return .Some(sys) }
+    .None
+}
+
+/// Keep only absolute `PATH` directories so relative entries such as Solace's leading `.` can
+/// never run an untrusted `./ld.lld` from CWD.
+priv fn solace_filter_abs_dirs(dirs: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in dirs {
+        if d.starts_with("/") { out.push(d.clone()) }
+    }
+    out
+}
+
+/// Locate an executable `ld.lld` for Clang-free Solace linking:
+/// 1. `<self_dir>/ld.lld` (native Solace bundle sibling)
+/// 2. `<parent(self_dir)>/bin/ld.lld`
+/// 3. Absolute entries in `path_dirs` (`ld.lld`, `ld.lld-23`..`ld.lld-18`)
+/// 4. `/boot/system/bin/ld.lld`, `/usr/bin/ld.lld`, `/bin/ld.lld`
+priv fn solace_find_lld_in(self_dir: str, path_dirs: Vec<str>) -> Option<str> needs { std.os.Libc } {
+    if self_dir != "" && self_dir.starts_with("/") {
+        let sib = path_join_sep(self_dir, "ld.lld")
+        if host_tool_candidate_executable(sib, .Posix) { return .Some(sib) }
+        let parent = path_parent_dir(self_dir)
+        if parent != "" && parent.starts_with("/") {
+            let bin = path_join_sep(path_join_sep(parent, "bin"), "ld.lld")
+            if host_tool_candidate_executable(bin, .Posix) { return .Some(bin) }
+        }
+    }
+    let abs_dirs = solace_filter_abs_dirs(path_dirs)
+    let names: [str; 7] = [
+        "ld.lld", "ld.lld-23", "ld.lld-22", "ld.lld-21", "ld.lld-20", "ld.lld-19", "ld.lld-18",
+    ]
+    for name in names {
+        if link_first_in_dirs_style(abs_dirs, name, .Posix) is .Some(found) {
+            return .Some(found)
+        }
+    }
+    let fallbacks: [str; 3] = ["/boot/system/bin/ld.lld", "/usr/bin/ld.lld", "/bin/ld.lld"]
+    for cand in fallbacks {
+        if host_tool_candidate_executable(cand, .Posix) { return .Some(cand.clone()) }
+    }
+    .None
+}
+
+/// Locate `ld.lld` for Clang-free Solace linking using live `self_path` and `PATH`.
+pub fn solace_find_lld() -> Option<str> needs { std.os.Libc } {
+    let path_env = provide { std.sys.SystemEnv } { std.sys.Env.var("PATH") ?? "" }
+    let dirs = std.path.split_paths_in(std.path.host_flavor(), path_env)
+    solace_find_lld_in(solace_self_dir(), dirs)
+}
+
+/// Unwrap one driver linker flag (`-Wl,a,b` -> `a`, `b`; plain flags pass through), skipping
+/// `-pthread` (pthreads live in `libroot.so`; `ld.lld` rejects `-pthread` directly) and
+/// `-Wl,-s` / `-s` when `keep_syms` is true.
+priv fn solace_push_ld_flag(mut out: Vec<str>, flag: str, keep_syms: bool) {
+    if flag == "-pthread" { return }
+    if flag.starts_with("-Wl,") {
+        let rest = flag[4u64..flag.len()].clone()
+        for part in rest.split(",") {
+            if part == "" || part == "-pthread" { continue }
+            if keep_syms && part == "-s" { continue }
+            out.push(part.clone())
+        }
+    } else if !(keep_syms && flag == "-s") {
+        out.push(flag.clone())
+    }
+}
+
+/// Direct `ld.lld` argv for a `solace-x64` link (zero `clang` driver invocation).
+/// Always links `libblood_solace_rt.a` (when provided), `-l:libroot.so`, and
+/// `--push-state --as-needed -l:libnetwork.so --pop-state` for executable images.
+/// Release image links pass `-z nopack-relative-relocs` (Solace's `runtime_loader` has no
+/// `DT_RELR`) and `--icf=safe`.
+pub fn solace_direct_lld_argv(
+    plan: LinkPlan,
+    inputs: LinkInputs,
+    rsp: str,
+    out_tmp: str,
+    rt_archive: Option<str>,
+    libroot: str,
+) -> Vec<str> {
+    let out: Vec<str> = []
+    let is_image = link_is_image(plan.kind)
+    let keep = plan.keep_syms || !link_release_strips(plan.kind)
+    let skip_gc = plan.kind is LinkKind.HostExport || plan.kind is LinkKind.Dylib
+    out.push("-m")
+    out.push("elf_x86_64")
+    out.push("--no-dependent-libraries")
+    if is_image {
+        out.push("-e")
+        out.push("_start")
+        out.push("--no-dynamic-linker")
+        out.push("--hash-style=sysv")
+        out.push("-u")
+        out.push("_gSharedObjectHaikuVersion")
+        out.push("-u")
+        out.push("_gSharedObjectHaikuABI")
+        out.push("--export-dynamic-symbol=_gSharedObjectHaikuVersion")
+        out.push("--export-dynamic-symbol=_gSharedObjectHaikuABI")
+        if !skip_gc { out.push("--gc-sections") }
+        out.push(if plan.debug_symbols { "--build-id=sha1" } else { "--build-id=none" })
+        out.push("-z")
+        out.push("relro")
+        out.push("-z")
+        out.push("now")
+        if plan.purpose is .Release {
+            out.push("-z")
+            out.push("nopack-relative-relocs")
+            out.push("--icf=safe")
+        }
+    }
+    if plan.purpose is .Release && !keep {
+        out.push("-s")
+    }
+    out.push("-o")
+    out.push(out_tmp.clone())
+    out.push("@$rsp")
+    if is_image {
+        if rt_archive is .Some(rt_path) && rt_path != "" {
+            out.push(rt_path.clone())
+        }
+    }
+    let has_libroot = false
+    for d in inputs.lib_dirs {
+        if d == libroot { has_libroot = true }
+        out.push("-L$d")
+    }
+    if libroot != "" && !has_libroot {
+        out.push("-L$libroot")
+    }
+    for lib in inputs.libs {
+        if lib != "root" && lib != "network" {
+            out.push("-l$lib")
+        }
+    }
+    for flag in inputs.ld_flags {
+        solace_push_ld_flag(mut out, flag, keep)
+    }
+    if is_image {
+        out.push("-l:libroot.so")
+        out.push("--push-state")
+        out.push("--as-needed")
+        out.push("-l:libnetwork.so")
+        out.push("--pop-state")
+    }
+    out
+}

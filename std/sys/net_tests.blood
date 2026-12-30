@@ -1534,8 +1534,20 @@ test "Net set_mark defaults to ENOTSUP without touching Net.Live and supports ov
 test "Net.Live set_broadcast toggles SO_BROADCAST on a UDP socket" {
     provide { std.sys.Net.Live } {
         match std.os.target() {
-            .Wasm | .Solace => {
+            .Wasm => {
                 assert std.os.SO_BROADCAST == 32i32
+                let bad: std.os.Fd = std.os.from_raw(-1i32)
+                defer { let _ = std.os.into_raw(move bad) }
+                let kind: Option<std.sys.IoKind> = try {
+                    std.sys.Net.set_broadcast(bad, true)?
+                    .None
+                } catch {
+                    std.sys.IoError { kind, .. } => .Some(kind),
+                }
+                assert kind == .Some(std.sys.io_of(std.os.ENOSYS, "").kind)
+            },
+            .Solace => {
+                assert std.os.SO_BROADCAST == 2i32
                 let bad: std.os.Fd = std.os.from_raw(-1i32)
                 defer { let _ = std.os.into_raw(move bad) }
                 let kind: Option<std.sys.IoKind> = try {

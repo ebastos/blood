@@ -840,6 +840,63 @@ priv fn link_objects_staged(
     let wasm = fmt is compiler.ObjFormat.Wasm
     let apple = fmt is compiler.ObjFormat.MachO
     let elf = fmt is compiler.ObjFormat.Elf
+    let is_solace = target.os() is compiler.TargetOsKind.Solace
+    let solace_image = is_solace && link_is_image(plan.kind)
+    let solace_libroot: str = if solace_image {
+        match solace_libroot_dir_checked() {
+            .Ok(dir) => dir,
+            .Err(msg) => fail LinkFault.Cc { at: "link ${plan.out_path}", exit: 1u32, stderr: msg },
+        }
+    } else {
+        ""
+    }
+    let solace_rt_archive: Option<str> = if solace_image {
+        match solace_rt_archive_path() {
+            .Some(p) => .Some(p),
+            .None => fail LinkFault.Cc {
+                at: "link ${plan.out_path}",
+                exit: 1u32,
+                stderr: "libblood_solace_rt.a not found (checked BLOOD_SOLACE_LIBROOT, <blood>/lib, <blood>/../lib, and /boot/system/lib)",
+            },
+        }
+    } else {
+        .None
+    }
+    let solace_lld: Option<str> = if is_solace {
+        if !direct_ld_enabled() {
+            if solace_image {
+                fail LinkFault.Cc {
+                    at: "link ${plan.out_path}",
+                    exit: 1u32,
+                    stderr: "solace-x64 image links require direct ld.lld (do not set BLOOD_DIRECT_LD=0)",
+                }
+            }
+            .None
+        } else {
+            match solace_find_lld() {
+                .Some(p) => .Some(p),
+                .None => {
+                    if solace_image {
+                        fail LinkFault.Cc {
+                            at: "link ${plan.out_path}",
+                            exit: 1u32,
+                            stderr: "ld.lld not found for solace-x64 link (checked <blood>/ld.lld, <blood>/../bin/ld.lld, absolute PATH entries, and /boot/system/bin/ld.lld)",
+                        }
+                    }
+                    .None
+                },
+            }
+        }
+    } else {
+        .None
+    }
+    if solace_image && !solace_libroot_has_so(solace_libroot, inputs.lib_dirs) {
+        fail LinkFault.Cc {
+            at: "link ${plan.out_path}",
+            exit: 1u32,
+            stderr: "libroot.so not found (set BLOOD_SOLACE_LIBROOT to an absolute directory holding libroot.so)",
+        }
+    }
     let cc_prog = if wasm {
         match plan.knobs.probed_lld {
             .Some(.At { path }) if path != "" => path.clone()
@@ -903,7 +960,7 @@ priv fn link_objects_staged(
     // Reuse caller-probed `probed_target` / `probed_lld` / `probed_tlsdesc` (from `link_package`
     // across a shared ThinLTO `flock` or fallback) so a re-probe cannot diverge. Non-runtime links
     // stay on canonical `target.triple()` without spawning `-dumpmachine`.
-    let ElfLinkChoice { target_triple: driver_triple, lld, lld_tlsdesc } = if elf {
+    let ElfLinkChoice { target_triple: driver_triple, lld, lld_tlsdesc } = if elf && !(solace_lld is .Some(_)) {
         link_resolve_elf_choice(
             plan, inputs.ld_flags, raw_cc, cc_prog, physical_host_target(),
         )
@@ -956,7 +1013,7 @@ priv fn link_objects_staged(
     let mold_prog: Option<str> = if want_mold && mold_candidate_objs.len() >= 1u64 && elf_direct_can_inline(mold_candidate_objs.view_of()) {
         elf_mold_path()
     } else { Option.None }
-    let base_need_deplibs = link_needs_elf_deplibs(target, lld, cc_prog, inputs.ld_flags)
+    let base_need_deplibs = if solace_lld is .Some(_) { false } else { link_needs_elf_deplibs(target, lld, cc_prog, inputs.ld_flags) }
     let (eff_inputs, mold_inputs): (LinkInputs, Option<LinkInputs>) = if elf {
         let disk = system_disk()
         link_inputs_resolve_elf_pair(plan, inputs, mut disk, base_need_deplibs, mold_prog is Option.Some(_))?
@@ -1020,36 +1077,44 @@ priv fn link_objects_staged(
         defer link_close_opt_fd(move thinlto_lock)
         let active_thinlto_cache = link_thinlto_cache_dir(linked, lld, linked.knobs)
         let outcome: LinkRunOutcome = {
-            // The direct ELF recipe uses the host's dynamic PIE CRT, never musl's static CRT,
-            // Android NDK's, a vendor-triple link, or a `compiler-rt` link (skipping a wasted
-            // `clang -###` and `elf-lld.v2-<canon>.cache` write before driver fallback).
-            let can_direct_cmd = !wasm && is_clang && musl.len() == 0
-                && !target.is_android() && !elf_has_linker_override && !elf_rt_or_vendor
-            let direct: Option<(std.sys.Command, bool)> = if can_direct_cmd {
-                let paths = DirectLinkPaths { rsp: scratch.rsp.clone(), ver_path: scratch.ver.clone(), link_out: link_out.clone(), cc_prog: cc_prog.clone() }
-                direct_link_command(linked, eff_inputs, paths, lld, mold_spec)
-            } else { Option.None }
-            let (cmd, used_inline_objs) = match direct {
-                .Some((command, inlined)) => (command, inlined)
-                .None => {
-                    let android_sysroot: Option<str> = if musl.len() == 0u64 && elf && is_clang && target.is_android() && !cc_flags_have_sysroot(eff_inputs.ld_flags) {
-                        android_ndk_sysroot_for(cc_prog)
-                    } else { Option.None }
-                    let argv = if wasm { link_wasm_argv(linked, eff_inputs, scratch.rsp, link_out) }
-                        else { link_argv_with_android_sysroot(linked, eff_inputs, scratch.rsp, link_out, lld, linked.knobs, scratch.ver, android_sysroot) }
-                    if elf && is_clang && driver_triple != target.triple() {
-                        link_argv_replace_target(
-                            mut argv, link_effective_target_flag(target), "--target=$driver_triple",
-                        )
+            let (cmd, used_inline_objs) = if solace_lld is .Some(sld) {
+                let sargv = solace_direct_lld_argv(
+                    linked, eff_inputs, scratch.rsp, link_out,
+                    solace_rt_archive, solace_libroot,
+                )
+                (link_cc_command(sld, sargv, false), false)
+            } else {
+                // The direct ELF recipe uses the host's dynamic PIE CRT, never musl's static CRT,
+                // Android NDK's, a vendor-triple link, or a `compiler-rt` link (skipping a wasted
+                // `clang -###` and `elf-lld.v2-<canon>.cache` write before driver fallback).
+                let can_direct_cmd = !wasm && is_clang && musl.len() == 0
+                    && !target.is_android() && !elf_has_linker_override && !elf_rt_or_vendor
+                let direct: Option<(std.sys.Command, bool)> = if can_direct_cmd {
+                    let paths = DirectLinkPaths { rsp: scratch.rsp.clone(), ver_path: scratch.ver.clone(), link_out: link_out.clone(), cc_prog: cc_prog.clone() }
+                    direct_link_command(linked, eff_inputs, paths, lld, mold_spec)
+                } else { Option.None }
+                match direct {
+                    .Some((command, inlined)) => (command, inlined)
+                    .None => {
+                        let android_sysroot: Option<str> = if musl.len() == 0u64 && elf && is_clang && target.is_android() && !cc_flags_have_sysroot(eff_inputs.ld_flags) {
+                            android_ndk_sysroot_for(cc_prog)
+                        } else { Option.None }
+                        let argv = if wasm { link_wasm_argv(linked, eff_inputs, scratch.rsp, link_out) }
+                            else { link_argv_with_android_sysroot(linked, eff_inputs, scratch.rsp, link_out, lld, linked.knobs, scratch.ver, android_sysroot) }
+                        if elf && is_clang && driver_triple != target.triple() {
+                            link_argv_replace_target(
+                                mut argv, link_effective_target_flag(target), "--target=$driver_triple",
+                            )
+                        }
+                        if musl.len() > 0 {
+                            musl.append_move(move argv)
+                            argv = musl
+                        }
+                        if apple && is_clang && target.os() is compiler.TargetOsKind.MacOs && !cc_flags_have_apple_sysroot(eff_inputs.ld_flags) {
+                            argv = cc_flags_with_apple_sysroot(move argv, macos_link_sdk_for(cc_prog))
+                        }
+                        (link_cc_command(cc_prog, argv, elf && !is_clang && target == host_target()), false)
                     }
-                    if musl.len() > 0 {
-                        musl.append_move(move argv)
-                        argv = musl
-                    }
-                    if apple && is_clang && target.os() is compiler.TargetOsKind.MacOs && !cc_flags_have_apple_sysroot(eff_inputs.ld_flags) {
-                        argv = cc_flags_with_apple_sysroot(move argv, macos_link_sdk_for(cc_prog))
-                    }
-                    (link_cc_command(cc_prog, argv, elf && !is_clang && target == host_target()), false)
                 }
             }
             try {

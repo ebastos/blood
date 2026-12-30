@@ -260,7 +260,7 @@ pub shareable service std.sys.Dns default std.sys.Dns.Live {
 /// Windows calls Winsock2 `getaddrinfo` / `freeaddrinfo` via `std/sys/pal/win/net.blood` after
 /// `std.sys.wsa_ensure()`.
 /// `shareable`: `getaddrinfo` and `freeaddrinfo` are POSIX MT-Safe.
-@target(os = "linux", os = "macos", os = "wasm")
+@target(os = "linux", os = "macos", os = "wasm", os = "solace")
 priv shareable extern service std.sys.DnsSys {
     fn getaddrinfo(
         node: std.ffi.CStr,

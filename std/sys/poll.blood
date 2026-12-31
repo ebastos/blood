@@ -213,6 +213,9 @@ pub struct std.sys.Poller {
     priv regs: std.Vec<std.sys.PollReg>,
     /// kqueue EV_ADD replaces an existing filter, unlike EPOLL_CTL_ADD.
     priv darwin_regs: Map<i32, std.sys.PollReg> = Map.new<i32, std.sys.PollReg>(),
+    /// Solace: parallel `(dev, ino)` open-file identity for each entry in `regs` so recycled
+    /// pipe/file descriptors replace closed registrations instead of failing with `EEXIST`.
+    priv solace_ids: std.Vec<std.sys.FileId> = std.Vec.new<std.sys.FileId>(),
     /// Mock: how many waits this handle has served, and the timeout the last one was asked for.
     priv waits: u64,
     priv last_timeout: std.Option<u64>,
@@ -988,6 +991,8 @@ pub layer std.sys.Poll.Live: std.sys.Poll {
                 wake_close_and_release(cell);
             } else {
                 p.darwin_regs.clear()
+                p.regs.clear()
+                p.solace_ids.clear()
                 p.epoll_batch = .None
                 wake_close_and_release(cell);
                 system_close(raw)?

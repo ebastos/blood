@@ -773,6 +773,7 @@ priv fn linux_wait(mut p: std.sys.Poller, mut out: std.Vec<std.sys.PollEvent>, t
 /// with `interrupted` set.
 priv fn solace_wait(mut p: std.sys.Poller, mut out: std.Vec<std.sys.PollEvent>, timeout_ns: std.Option<u64>) -> u64 fails { std.sys.IoError } {
     out.truncate(0);
+    solace_prune_stale(mut p.regs, mut p.solace_ids);
     let regs_len: u64 = p.regs.len()
     let cell: u64 = p.wake_cell
     let has_wake: bool = cell != 0u64 && wake_cell_kind(cell) == WAKE_KIND_PIPE
@@ -807,11 +808,17 @@ priv fn solace_wait(mut p: std.sys.Poller, mut out: std.Vec<std.sys.PollEvent>, 
     p.interrupted = false;
     p.timed_out_ns = if rc == 0 { poll_served_cap_ns(timeout_ns) } else { .None };
     if rc <= 0 { return 0 };
+    let slot: u64 = 0u64;
     for i in 0u64..regs_len {
         let revents: i16 = batch.items[i].revents;
+        if (revents & std.os.POLLNVAL) != 0 {
+            let _ = solace_remove_at(mut p.regs, mut p.solace_ids, slot);
+            continue;
+        };
+        let reg = p.regs[slot];
+        slot += 1u64;
         if revents == 0 { continue };
-        let reg = p.regs[i];
-        let failed: bool = (revents & (std.os.POLLERR | std.os.POLLNVAL)) != 0;
+        let failed: bool = (revents & std.os.POLLERR) != 0;
         out.push(std.sys.PollEvent {
             token: reg.token,
             readable: (revents & (std.os.POLLIN | std.os.POLLHUP | std.os.POLLERR)) != 0,
@@ -913,36 +920,178 @@ priv fn interest_has_rw(interest: std.sys.Interest) -> bool {
     interest.contains(.Readable) || interest.contains(.Writable)
 }
 
-/// Solace `poll(2)` register: level-triggered only, at most 63 descriptors (plus wake pipe).
-priv fn solace_register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) -> i32 {
-    if interest.contains(.Edge) { return std.os.EINVAL }
-    for i in 0..p.regs.len() {
-        if p.regs[i].fd == fd { return std.os.EEXIST }
+/// Probes the open-file `(dev, ino)` identity of `fd` without taking ownership or closing it.
+/// Retries `EINTR` up to a bounded limit.
+priv fn solace_fd_id(fd: i32) -> Result<std.sys.FileId, i32> {
+    let st = std.sys.zero_stat()
+    let attempts: u64 = 0u64
+    loop {
+        let code: i32 = try {
+            provide { std.os.Libc } {
+                std.os.Libc.fstat(fd, mut st)?
+            }
+            0i32
+        } catch {
+            std.os.Errno { code: err } => err,
+        }
+        if code == 0i32 {
+            return .Ok(std.sys.FileId {
+                dev: std.sys.stat_dev(st),
+                low: std.sys.stat_ino(st),
+                high: 0u64,
+            })
+        }
+        attempts += 1u64
+        if code != std.os.EINTR || attempts >= 64u64 {
+            return .Err(code)
+        }
     }
-    if p.regs.len() >= 63u64 { return std.os.EMFILE }
-    p.regs.push(std.sys.PollReg { fd, token, interest, ready: std.sys.ReadySet.empty() });
-    0
 }
 
-/// Solace `poll(2)` modify: replace token/interest for a registered descriptor.
-priv fn solace_modify(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) -> i32 {
+/// Removes one entry at `idx` from both `regs` and its parallel `ids` vector.
+priv fn solace_remove_at(mut regs: std.Vec<std.sys.PollReg>, mut ids: std.Vec<std.sys.FileId>, idx: u64) -> bool {
+    let removed = try {
+        let _ = regs.remove(idx)?
+        true
+    } catch {
+        std.NotFound {} => false,
+    }
+    if !removed { return false }
+    if idx < ids.len() {
+        let _ = try {
+            let _ = ids.remove(idx)?
+            true
+        } catch {
+            std.NotFound {} => false,
+        }
+    }
+    true
+}
+
+/// Drops closed (`fstat` error) and recycled (`cur_id != ids[i]`) entries from `(regs, ids)`.
+priv fn solace_prune_stale(mut regs: std.Vec<std.sys.PollReg>, mut ids: std.Vec<std.sys.FileId>) {
+    let i: u64 = 0u64
+    while i < regs.len() {
+        let alive = match solace_fd_id(regs[i].fd) {
+            .Ok(cur_id) => i < ids.len() && ids[i] == cur_id,
+            .Err(_) => false,
+        }
+        if !alive {
+            let _ = solace_remove_at(mut regs, mut ids, i)
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+/// Pads `ids` to length `want` with zero sentinel `FileId`s when somehow shorter than `regs`.
+priv fn solace_align_ids(mut ids: std.Vec<std.sys.FileId>, want: u64) {
+    if ids.len() < want {
+        ids.reserve(want - ids.len());
+        while ids.len() < want {
+            ids.push(std.sys.FileId { dev: 0u64, low: 0u64, high: 0u64 });
+        }
+    }
+}
+
+/// Inserts or replaces `(fd, cur_id)` in the Solace registration table: returns `EEXIST` only
+/// when the exact same open-file identity is already registered on `fd`; otherwise replaces a
+/// closed/recycled entry in place. Prunes stale slots via `solace_prune_stale` before `EMFILE`.
+priv fn solace_upsert_reg(
+    mut regs: std.Vec<std.sys.PollReg>,
+    mut ids: std.Vec<std.sys.FileId>,
+    fd: i32,
+    cur_id: std.sys.FileId,
+    token: std.sys.Token,
+    interest: std.sys.Interest,
+) -> i32 {
     if interest.contains(.Edge) { return std.os.EINVAL }
-    for i in 0..p.regs.len() {
-        if p.regs[i].fd == fd {
-            let reg = p.regs[i];
-            p.regs[i] = std.sys.PollReg { fd: reg.fd, token, interest, ready: reg.ready };
+    for i in 0u64..regs.len() {
+        if regs[i].fd == fd {
+            if i < ids.len() && ids[i] == cur_id {
+                return std.os.EEXIST
+            }
+            regs[i] = std.sys.PollReg { fd, token, interest, ready: std.sys.ReadySet.empty() };
+            if i < ids.len() {
+                ids[i] = cur_id;
+            } else {
+                solace_align_ids(mut ids, i);
+                ids.push(cur_id);
+            }
             return 0
         }
     }
+    if regs.len() >= 63u64 {
+        solace_prune_stale(mut regs, mut ids);
+    }
+    if regs.len() >= 63u64 { return std.os.EMFILE }
+    solace_align_ids(mut ids, regs.len());
+    regs.push(std.sys.PollReg { fd, token, interest, ready: std.sys.ReadySet.empty() });
+    ids.push(cur_id);
+    0
+}
+
+/// Solace `poll(2)` register: level-triggered only, at most 63 descriptors (plus wake pipe).
+/// Compares `(dev, ino)` via `fstat` so closed/recycled fds replace stale entries instead of
+/// failing with `EEXIST`, while duplicate registrations of the same open fd still fail `EEXIST`.
+priv fn solace_register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) -> i32 {
+    if interest.contains(.Edge) { return std.os.EINVAL }
+    let cur_id = match solace_fd_id(fd) {
+        .Ok(id) => id,
+        .Err(code) => return code,
+    }
+    solace_upsert_reg(mut p.regs, mut p.solace_ids, fd, cur_id, token, interest)
+}
+
+/// Updates an existing Solace registration matching `(fd, cur_id_res)`.
+/// Removes any stale entry for `fd` when closed (returning `fstat`'s errno) or recycled
+/// (returning `ENOENT`).
+priv fn solace_modify_reg(
+    mut regs: std.Vec<std.sys.PollReg>,
+    mut ids: std.Vec<std.sys.FileId>,
+    fd: i32,
+    cur_id_res: Result<std.sys.FileId, i32>,
+    token: std.sys.Token,
+    interest: std.sys.Interest,
+) -> i32 {
+    if interest.contains(.Edge) { return std.os.EINVAL }
+    let cur_id = match cur_id_res {
+        .Ok(id) => id,
+        .Err(code) => {
+            for i in 0u64..regs.len() {
+                if regs[i].fd == fd {
+                    let _ = solace_remove_at(mut regs, mut ids, i);
+                    break
+                }
+            }
+            return code
+        },
+    }
+    for i in 0u64..regs.len() {
+        if regs[i].fd == fd {
+            if i < ids.len() && ids[i] == cur_id {
+                let reg = regs[i];
+                regs[i] = std.sys.PollReg { fd: reg.fd, token, interest, ready: reg.ready };
+                return 0
+            }
+            let _ = solace_remove_at(mut regs, mut ids, i);
+            return std.os.ENOENT
+        }
+    }
     std.os.ENOENT
+}
+
+/// Solace `poll(2)` modify: verify open-file identity before replacing token/interest.
+priv fn solace_modify(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) -> i32 {
+    if interest.contains(.Edge) { return std.os.EINVAL }
+    solace_modify_reg(mut p.regs, mut p.solace_ids, fd, solace_fd_id(fd), token, interest)
 }
 
 /// Solace `poll(2)` deregister: no-op when absent.
 priv fn solace_deregister(mut p: std.sys.Poller, fd: i32) -> i32 {
     for i in 0..p.regs.len() {
         if p.regs[i].fd == fd {
-            let gone: std.sys.PollReg = try { p.regs.remove(i)? } catch { std.NotFound {} => return std.os.ENOENT }
-            let _ = gone
+            if !solace_remove_at(mut p.regs, mut p.solace_ids, i) { return std.os.ENOENT }
             return 0
         }
     }

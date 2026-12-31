@@ -26,23 +26,32 @@ priv fn solace_self_dir() -> str needs { std.os.Libc } {
     if dir.starts_with("/") { dir } else { "" }
 }
 
+/// Result of validating `BLOOD_SOLACE_LIBROOT` for Solace links.
+@derive(std.Eq, std.Show)
+pub enum SolaceLibrootDir {
+    /// Absolute directory path, or `""` on a non-Solace host when unset.
+    Resolved(str),
+    /// Rejected relative value passed via `BLOOD_SOLACE_LIBROOT`.
+    Relative(str),
+}
+
 /// Pure helper validating `BLOOD_SOLACE_LIBROOT` (rejecting relative values even for zero-FFI
 /// packages), falling back to `/boot/system/lib` on a native Solace host.
-priv fn solace_libroot_dir_from(raw: str, is_solace_host: bool) -> Result<str, str> {
+priv fn solace_libroot_dir_from(raw: str, is_solace_host: bool) -> SolaceLibrootDir {
     let trimmed = raw.trim()
     if trimmed != "" {
         if !trimmed.starts_with("/") {
-            return .Err("BLOOD_SOLACE_LIBROOT must be an absolute directory path (got '$trimmed')")
+            return .Relative(trimmed.clone())
         }
-        return .Ok(trimmed.clone())
+        return .Resolved(trimmed.clone())
     }
-    if is_solace_host { return .Ok("/boot/system/lib") }
-    .Ok("")
+    if is_solace_host { return .Resolved("/boot/system/lib") }
+    .Resolved("")
 }
 
-/// Validated directory holding Solace `libroot.so` / `libnetwork.so`, failing with a message if
+/// Validated directory holding Solace `libroot.so` / `libnetwork.so`, returning `.Relative` if
 /// `BLOOD_SOLACE_LIBROOT` is set to a relative path.
-pub fn solace_libroot_dir_checked() -> Result<str, str> needs { std.os.Libc } {
+pub fn solace_libroot_dir_checked() -> SolaceLibrootDir needs { std.os.Libc } {
     solace_libroot_dir_from(env_text("BLOOD_SOLACE_LIBROOT"), std.os.solace())
 }
 
@@ -51,8 +60,8 @@ pub fn solace_libroot_dir_checked() -> Result<str, str> needs { std.os.Libc } {
 /// else `""`.
 pub fn solace_libroot_dir() -> str needs { std.os.Libc } {
     match solace_libroot_dir_checked() {
-        .Ok(dir) => dir,
-        .Err(_) => "",
+        .Resolved(dir) => dir,
+        .Relative(_) => "",
     }
 }
 

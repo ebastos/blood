@@ -28,7 +28,7 @@ The compiler reads every target from `TARGET_PROFILES` in
 | `watchos-arm64` | `arm64-apple-watchos26.0` | `staticlib`, `ir` | Cross-compile on macOS (Xcode SDK; 26.0+ only) |
 | `watchos-sim-arm64` | `arm64-apple-watchos10.4-simulator` | `staticlib`, `ir` | Cross-compile on macOS (Xcode SDK) |
 | `android-arm64` | `aarch64-unknown-linux-android28` | `exe`, `cdylib`, `dylib`, `ir` | Cross-compile (Android NDK API 28+, no `staticlib`) |
-| `solace-x64` | `x86_64-unknown-solace` | `exe`, `ir` | Experimental (Solace/Haiku ELF, `libroot.so`, emulated TLS; use `ffi.solace` with `libs: ["root"]`, a runtime shim, and `BLOOD_SOLACE_LIBROOT` pointing at a directory holding `libroot.so`) |
+| `solace-x64` | `x86_64-unknown-solace` | `exe`, `ir` | Experimental (Solace/Haiku ELF, `libroot.so`, emulated TLS; Clang-free via `ld.lld` + auto-linked `libblood_solace_rt.a` + `--as-needed libnetwork.so`; set `BLOOD_SOLACE_LIBROOT` to an absolute directory holding `libroot.so` when cross-compiling) |
 
 ## Other accepted spellings
 
@@ -46,3 +46,23 @@ The compiler reads every target from `TARGET_PROFILES` in
 - `dylib` (`--emit dylib`) is a hot-reload image paired with a native `--export-rt` host built by the same Blood version.
 - WebAssembly links (`exe`, `cdylib`; not `ir`) need `wasm32` Clang and `wasm-ld`; on macOS, `brew install llvm lld` or set `BLOOD_CC`/`BLOOD_WASM_LD`.
 - See [`guide/ffi.md`](guide/ffi.md) for C library, Apple SDK and WebAssembly details, and [`windows-bootstrap.md`](windows-bootstrap.md) for Windows builds.
+
+## Solace (`solace-x64`)
+
+The `solace-native` branch layers three atomic commits on top of `origin/dev`:
+
+1. **Target & PAL:** `solace-x64` (`std.os.Os.Solace` tag `4`, `@target` bit `16`), `Ffi.solace`, `BLOOD_SOLACE_LIBROOT`, `BLOOD_TEST_REMOTE`, canonical `std/rt/solace/solace_abi.c`, and `apps/solace-{hello,pal,cli}`.
+2. **Clang-free native toolchain:** `std.os.self_path()` via `_get_next_image_info` and `std.os.physical_path()`, native `libLLVM` (`RTLD_*` & `TO.EmulatedTLS = true` for `*-unknown-solace`), direct `ld.lld` linking (`compiler/drive_core/toolchain/solace.blood`) auto-linking `libblood_solace_rt.a`, `-l:libroot.so`, and `--as-needed -l:libnetwork.so`, plus `std.sys.actions_dir` (`posix_spawn_file_actions_addchdir`).
+3. **Sync & bundle tooling:** pure-Blood `apps/solace-sync` (`verify` and `bundle` with sorted `SHA256SUMS.txt`).
+
+Native bundle layout (`/boot/home/.blood/toolchains/<ver>/`):
+
+- `blood` — native Solace `x86_64` compiler ELF (`NEEDED: libroot.so`)
+- `ld.lld` — native Solace LLD sibling (never resolved from relative `PATH` entries such as `.`)
+- `lib/libLLVM.so.23.1`, symlink `lib/libLLVM.so -> libLLVM.so.23.1`, and `lib/libblood_solace_rt.a`
+- `std-store/` — sealed natively on Solace with `blood build --std-store <tc_dir>/std-store`
+
+Rebasing `solace-native` onto `origin/dev`:
+
+- Keep a saved host Solace-capable compiler binary (for example `~/.blood/toolchains/solace-host-bootstrap`); future rebases onto `origin/dev` do not need a stage0 worktree unless upstream adds a new manifest field or `std.os.Os` / `Ffi` syntax the saved binary does not yet know.
+- Run `blood run solace_sync.main -- verify --blood <host-bin> [--libroot <dir>] [--remote user@host]` after rebasing, and assemble release bundles with `blood run solace_sync.main -- bundle` (see [`apps/solace-sync/README.md`](../apps/solace-sync/README.md)).

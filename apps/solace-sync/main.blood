@@ -1,0 +1,659 @@
+/// Pure-Blood verification gate and reproducible native bundle assembler for the
+/// `solace-x64` target on `solace-native`.
+///
+/// Subcommands:
+///   verify [--blood BIN] [--libroot DIR] [--remote USER@HOST]
+///   bundle --blood-bin PATH --llvm-dist DIR --out DIR [--std-store DIR]
+namespace solace_sync;
+
+priv const ANCHOR_FILES: [str; 3] = [
+    "std/rt/solace/solace_abi.c",
+    "compiler/drive_core/toolchain/solace.blood",
+    "apps/solace-pal/main.blood",
+]
+
+priv const DRIFT_SUITES: [str; 6] = [
+    "compiler/codegen/target_profile_tests.blood",
+    "compiler/drive_core/target_tests.blood",
+    "compiler/drive_core/toolchain/solace_tests.blood",
+    "compiler/drive/test_run/verdict_env_drift_tests.blood",
+    "compiler/drive_core/workspace/manifest_tests.blood",
+    "compiler/drive_core/workspace/native_link_tests.blood",
+]
+
+priv const HEX_DIGITS: [u8; 16] = [
+    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+    'a', 'b', 'c', 'd', 'e', 'f',
+]
+
+priv struct VerifyOptions {
+    priv blood_bin: str = "blood"
+    priv libroot: Option<str> = .None
+    priv remote: Option<str> = .None
+}
+
+priv struct BundleOptions {
+    priv blood_bin: str = ""
+    priv llvm_dist: str = ""
+    priv out_dir: str = ""
+    priv std_store: Option<str> = .None
+}
+
+priv enum Command {
+    Verify(VerifyOptions),
+    Bundle(BundleOptions),
+    Help,
+}
+
+priv enum ParseError {
+    MissingValue { flag: str },
+    UnknownFlag { flag: str },
+    UnknownCommand { name: str },
+    MissingRequired { flag: str },
+}
+
+priv enum SyncFault {
+    Usage { message: str },
+    MissingAnchor { path: str },
+    StepFailed { step: str, detail: str },
+}
+
+priv fn format_parse_error(err: ParseError) -> str {
+    match err {
+        .MissingValue { flag } => "missing value for $flag",
+        .UnknownFlag { flag } => "unknown option '$flag'",
+        .UnknownCommand { name } => "unknown subcommand '$name' (expected 'verify' or 'bundle')",
+        .MissingRequired { flag } => "missing required option $flag",
+    }
+}
+
+priv fn format_sync_fault(fault: SyncFault) -> str {
+    match fault {
+        .Usage { message } => "usage: $message",
+        .MissingAnchor { path } => "missing Solace anchor file: $path",
+        .StepFailed { step, detail } => "$step failed: $detail",
+    }
+}
+
+priv fn take_flag_value(args: [str], idx: u64, flag: str) -> (str, u64) fails { ParseError } {
+    if idx + 1u64 >= args.len() {
+        fail .MissingValue { flag: flag.clone() }
+    }
+    (args[idx + 1u64].clone(), idx + 2u64)
+}
+
+priv fn parse_verify_opts(args: [str]) -> VerifyOptions fails { ParseError } {
+    let opts = VerifyOptions {}
+    let i: u64 = 1u64
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--blood" {
+            let (v, next) = take_flag_value(args, i, arg)?
+            opts.blood_bin = v
+            i = next
+        } else if arg == "--libroot" {
+            let (v, next) = take_flag_value(args, i, arg)?
+            opts.libroot = .Some(v)
+            i = next
+        } else if arg == "--remote" {
+            let (v, next) = take_flag_value(args, i, arg)?
+            opts.remote = .Some(v)
+            i = next
+        } else {
+            fail .UnknownFlag { flag: arg.clone() }
+        }
+    }
+    opts
+}
+
+priv fn parse_bundle_opts(args: [str]) -> BundleOptions fails { ParseError } {
+    let opts = BundleOptions {}
+    let i: u64 = 1u64
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--blood-bin" {
+            let (v, next) = take_flag_value(args, i, arg)?
+            opts.blood_bin = v
+            i = next
+        } else if arg == "--llvm-dist" {
+            let (v, next) = take_flag_value(args, i, arg)?
+            opts.llvm_dist = v
+            i = next
+        } else if arg == "--out" {
+            let (v, next) = take_flag_value(args, i, arg)?
+            opts.out_dir = v
+            i = next
+        } else if arg == "--std-store" {
+            let (v, next) = take_flag_value(args, i, arg)?
+            opts.std_store = .Some(v)
+            i = next
+        } else {
+            fail .UnknownFlag { flag: arg.clone() }
+        }
+    }
+    if opts.blood_bin == "" { fail .MissingRequired { flag: "--blood-bin" } }
+    if opts.llvm_dist == "" { fail .MissingRequired { flag: "--llvm-dist" } }
+    if opts.out_dir == "" { fail .MissingRequired { flag: "--out" } }
+    opts
+}
+
+priv fn parse_args(args: [str]) -> Command fails { ParseError } {
+    if args.len() == 0u64 { return .Help }
+    let sub = args[0]
+    if sub == "--help" || sub == "-h" || sub == "help" { return .Help }
+    if sub == "verify" { return .Verify(parse_verify_opts(args)?) }
+    if sub == "bundle" { return .Bundle(parse_bundle_opts(args)?) }
+    fail .UnknownCommand { name: sub.clone() }
+}
+
+priv fn usage_text() -> str {
+    "solace-sync: Solace verification gate and reproducible native bundle assembler\n\nCommands:\n  verify [--blood BIN] [--libroot DIR] [--remote USER@HOST]\n  bundle --blood-bin PATH --llvm-dist DIR --out DIR [--std-store DIR]\n"
+}
+
+priv fn write_line_out(msg: str) needs { std.sys.Stdio } {
+    let line = "${msg}\n"
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str(line))?
+    } catch {
+        err => std.sys.Stdio.eprintln("stdout write failed: $err"),
+    }
+}
+
+priv fn write_line_err(msg: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(msg)
+}
+
+priv fn join_posix(dir: str, leaf: str) -> str {
+    let base = std.path.trim_dir_in(.Posix, dir)
+    if base == "" { return leaf.clone() }
+    if base.ends_with("/") { "$base$leaf" } else { "$base/$leaf" }
+}
+
+priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.exists(path)).ok() ?? false
+}
+
+priv fn stat_kind_label(kind: std.sys.FileKind) -> str {
+    match kind {
+        .File => "file",
+        .Dir => "directory",
+        .Symlink => "symlink",
+        .Other => "other",
+    }
+}
+
+priv fn require_input_kind(path: str, expected: std.sys.FileKind, label: str) needs { std.sys.Fs } fails { SyncFault } {
+    let st = try {
+        std.sys.Fs.stat(path)?
+    } catch {
+        err => fail .StepFailed { step: "bundle", detail: "missing $label ($path): $err" },
+    }
+    if !(st.kind == expected) {
+        let want = stat_kind_label(expected)
+        let got = stat_kind_label(st.kind)
+        fail .StepFailed { step: "bundle", detail: "expected $want for $label ($path), got $got" }
+    }
+}
+
+priv fn same_regular_file(src: str, dst: str) -> bool needs { std.sys.Fs } {
+    let src_st = match (try std.sys.Fs.stat(src)) {
+        .Ok(st) => st,
+        .Err(_) => return false,
+    }
+    let dst_st = match (try std.sys.Fs.lstat(dst)) {
+        .Ok(st) => st,
+        .Err(_) => return false,
+    }
+    src_st.kind is .File
+        && dst_st.kind is .File
+        && src_st.dev == dst_st.dev
+        && src_st.inode == dst_st.inode
+        && src_st.inode_hi == dst_st.inode_hi
+}
+
+priv fn unlink_if_exists(path: str) needs { std.os.Libc } fails { SyncFault } {
+    try {
+        std.os.unlink(path)?
+    } catch {
+        std.os.Errno { code } => {
+            if code != std.os.ENOENT {
+                fail .StepFailed { step: "unlink($path)", detail: "errno $code" }
+            }
+        },
+    }
+}
+
+priv fn remove_tree_cleanup(path: str) -> i32 needs { std.os.Libc } {
+    try {
+        std.os.remove_all(path)?
+        0i32
+    } catch {
+        std.os.Errno { code } => code,
+    }
+}
+
+priv fn normalize_out_dir(raw: str) -> str fails { SyncFault } {
+    let trimmed = std.path.trim_dir_in(.Posix, raw)
+    if trimmed == "" || trimmed == "/" || trimmed == "." || trimmed == ".." {
+        fail .StepFailed { step: "bundle", detail: "refusing unsafe --out directory: '$raw'" }
+    }
+    trimmed
+}
+
+priv fn hex_digest(raw: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len() * 2u64)
+    for b in raw {
+        out.push_byte(HEX_DIGITS[(b >> 4u8).to_u64()])
+        out.push_byte(HEX_DIGITS[(b & 0x0fu8).to_u64()])
+    }
+    out.to_str() ?? ""
+}
+
+priv fn sha256_file_hex(path: str) -> str needs { std.os.Libc } fails { SyncFault } {
+    let fd = try {
+        std.os.open(path, std.os.O_RDONLY, 0u32)?
+    } catch {
+        std.os.Errno { code } => fail .StepFailed { step: "sha256($path)", detail: "open errno $code" },
+    }
+    defer std.os.close_quiet(move fd)
+    let hasher = std.crypto.Sha256.new()
+    let buf: [u8; 65536] = [0u8; 65536]
+    loop {
+        let n = try {
+            std.os.read(fd, mut buf)?
+        } catch {
+            std.os.Errno { code } => fail .StepFailed { step: "sha256($path)", detail: "read errno $code" },
+        }
+        if n == 0u64 { break }
+        hasher.update(buf[0u64..n])
+    }
+    let digest: [u8; 32] = [0u8; 32]
+    hasher.finish_into(mut digest)
+    hex_digest(digest)
+}
+
+priv fn copy_file_mode(src: str, dst: str, mode: u32) needs { std.os.Libc, std.sys.Fs } fails { SyncFault } {
+    require_input_kind(src, .File, "copy source")?
+    if same_regular_file(src, dst) { return }
+    let in_fd = try {
+        std.os.open(src, std.os.O_RDONLY, 0u32)?
+    } catch {
+        std.os.Errno { code } => fail .StepFailed { step: "copy($src -> $dst)", detail: "open src errno $code" },
+    }
+    defer std.os.close_quiet(move in_fd)
+    // Unlink first so read-only files (e.g. 0444 std-store files) overwrite cleanly
+    // and O_EXCL refuses to follow a symlink planted at dst.
+    unlink_if_exists(dst)?
+    let out_fd = try {
+        std.os.open(dst, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, mode)?
+    } catch {
+        std.os.Errno { code } => fail .StepFailed { step: "copy($src -> $dst)", detail: "open dst errno $code" },
+    }
+    defer std.os.close_quiet(move out_fd)
+    let buf: [u8; 65536] = [0u8; 65536]
+    loop {
+        let n = try {
+            std.os.read(in_fd, mut buf)?
+        } catch {
+            std.os.Errno { code } => fail .StepFailed { step: "copy($src -> $dst)", detail: "read errno $code" },
+        }
+        if n == 0u64 { break }
+        try {
+            std.os.write_all(out_fd, buf[0u64..n])?
+        } catch {
+            std.os.Errno { code } => fail .StepFailed { step: "copy($src -> $dst)", detail: "write errno $code" },
+        }
+    }
+    try {
+        std.os.fchmod(out_fd.borrow().raw_fd(), mode)?
+    } catch {
+        std.os.Errno { code } => fail .StepFailed { step: "chmod($dst)", detail: "fchmod errno $code" },
+    }
+}
+
+priv fn write_file_mode(path: str, content: [u8], mode: u32) needs { std.os.Libc } fails { SyncFault } {
+    unlink_if_exists(path)?
+    let out_fd = try {
+        std.os.open(path, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, mode)?
+    } catch {
+        std.os.Errno { code } => fail .StepFailed { step: "write($path)", detail: "open errno $code" },
+    }
+    defer std.os.close_quiet(move out_fd)
+    try {
+        std.os.write_all(out_fd, content)?
+    } catch {
+        std.os.Errno { code } => fail .StepFailed { step: "write($path)", detail: "write errno $code" },
+    }
+    try {
+        std.os.fchmod(out_fd.borrow().raw_fd(), mode)?
+    } catch {
+        std.os.Errno { code } => fail .StepFailed { step: "chmod($path)", detail: "fchmod errno $code" },
+    }
+}
+
+priv fn copy_tree_recursive(src: str, dst: str) needs { std.os.Libc, std.sys.Fs } fails { SyncFault } {
+    try {
+        std.os.mkdir_all(dst)?
+    } catch {
+        std.os.Errno { code } => fail .StepFailed { step: "mkdir($dst)", detail: "errno $code" },
+    }
+    let entries = try {
+        std.sys.Fs.list(src)?
+    } catch {
+        std.sys.IoError { .. } => fail .StepFailed { step: "list_dir($src)", detail: "cannot read directory" },
+    }
+    for entry in entries {
+        let src_child = join_posix(src, entry.name)
+        let dst_child = join_posix(dst, entry.name)
+        if entry.kind is .Dir {
+            copy_tree_recursive(src_child, dst_child)?
+        } else if entry.kind is .File {
+            copy_file_mode(src_child, dst_child, 0o644u32)?
+        }
+    }
+}
+
+priv fn sort_strs(mut xs: Vec<str>) {
+    let n = xs.len()
+    let i: u64 = 1u64
+    while i < n {
+        let key = xs[i].clone()
+        let j = i
+        while j > 0u64 && std.text.cmp(xs[j - 1u64], key) is .Greater {
+            xs[j] = xs[j - 1u64].clone()
+            j -= 1u64
+        }
+        xs[j] = key
+        i += 1u64
+    }
+}
+
+priv fn collect_files_rel(root: str, prefix: str, mut out: Vec<str>) needs { std.sys.Fs } fails { SyncFault } {
+    let dir = if prefix == "" { root.clone() } else { join_posix(root, prefix) }
+    let entries = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { .. } => fail .StepFailed { step: "list_dir($dir)", detail: "cannot read directory" },
+    }
+    for entry in entries {
+        if entry.name == "SHA256SUMS.txt" && prefix == "" { continue }
+        let rel = if prefix == "" { entry.name.clone() } else { "$prefix/${entry.name}" }
+        if entry.kind is .Dir {
+            collect_files_rel(root, rel, mut out)?
+        } else if entry.kind is .File {
+            out.push(rel)
+        }
+    }
+}
+
+priv fn write_sha256sums(out_dir: str) -> str needs { std.os.Libc, std.sys.Fs } fails { SyncFault } {
+    let rels: Vec<str> = []
+    collect_files_rel(out_dir, "", mut rels)?
+    sort_strs(mut rels)
+    let text = ""
+    for rel in rels {
+        let digest = sha256_file_hex(join_posix(out_dir, rel))?
+        text.push("$digest  $rel\n")
+    }
+    let sums_path = join_posix(out_dir, "SHA256SUMS.txt")
+    write_file_mode(sums_path, std.bytes.of_str(text), 0o644u32)?
+    sums_path
+}
+
+priv fn make_libllvm_symlink(lib_dir: str) needs { std.os.Libc } fails { SyncFault } {
+    let link_path = join_posix(lib_dir, "libLLVM.so")
+    let _ = try {
+        std.os.unlink(link_path)?
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+    try {
+        std.os.symlink("libLLVM.so.23.1", link_path)?
+    } catch {
+        std.os.Errno { code } => fail .StepFailed { step: "symlink(libLLVM.so)", detail: "errno $code" },
+    }
+}
+
+priv fn swap_staged_bundle(stage_dir: str, out_dir: str) needs { std.os.Libc, std.sys.Fs } fails { SyncFault } {
+    let had_out = match (try std.sys.Fs.lstat(out_dir)) {
+        .Ok(st) => {
+            if !(st.kind is .Dir) {
+                fail .StepFailed {
+                    step: "bundle",
+                    detail: "existing --out ($out_dir) is not a directory (got ${stat_kind_label(st.kind)})",
+                }
+            }
+            true
+        },
+        .Err(_) => false,
+    }
+    if !had_out {
+        try {
+            std.os.rename(stage_dir, out_dir)?
+        } catch {
+            std.os.Errno { code } => fail .StepFailed { step: "rename($stage_dir -> $out_dir)", detail: "errno $code" },
+        }
+        return
+    }
+    let backup_dir = "${out_dir}.old-${std.os.current_pid()}"
+    let _ = remove_tree_cleanup(backup_dir)
+    try {
+        std.os.rename(out_dir, backup_dir)?
+    } catch {
+        std.os.Errno { code } => fail .StepFailed { step: "rename($out_dir -> $backup_dir)", detail: "errno $code" },
+    }
+    try {
+        std.os.rename(stage_dir, out_dir)?
+    } catch {
+        std.os.Errno { code } => {
+            // Roll back the previous bundle directory if installing the staged bundle fails.
+            let rb_rc = try {
+                std.os.rename(backup_dir, out_dir)?
+                0i32
+            } catch {
+                std.os.Errno { code: rb_code } => rb_code,
+            }
+            if rb_rc != 0i32 {
+                fail .StepFailed {
+                    step: "rename($stage_dir -> $out_dir)",
+                    detail: "errno $code; rollback from $backup_dir also failed (errno $rb_rc)",
+                }
+            }
+            fail .StepFailed { step: "rename($stage_dir -> $out_dir)", detail: "errno $code" }
+        },
+    }
+    let _ = remove_tree_cleanup(backup_dir)
+}
+
+priv fn run_bundle(opts: BundleOptions) -> str needs { std.os.Libc, std.sys.Fs } fails { SyncFault } {
+    let out_dir = normalize_out_dir(opts.out_dir)?
+    let src_lld = join_posix(opts.llvm_dist, "bin/ld.lld")
+    let src_llvm = join_posix(opts.llvm_dist, "lib/libLLVM.so.23.1")
+    let src_rt = join_posix(opts.llvm_dist, "lib/libblood_solace_rt.a")
+    require_input_kind(opts.blood_bin, .File, "--blood-bin")?
+    require_input_kind(src_lld, .File, "ld.lld")?
+    require_input_kind(src_llvm, .File, "libLLVM.so.23.1")?
+    require_input_kind(src_rt, .File, "libblood_solace_rt.a")?
+    if opts.std_store is .Some(store_dir) && store_dir != "" {
+        require_input_kind(store_dir, .Dir, "--std-store")?
+    }
+
+    let stage_dir = "${out_dir}.stage-${std.os.current_pid()}"
+    let _ = remove_tree_cleanup(stage_dir)
+    defer { let _ = remove_tree_cleanup(stage_dir) }
+    let lib_dir = join_posix(stage_dir, "lib")
+    try {
+        std.os.mkdir_all(lib_dir)?
+    } catch {
+        std.os.Errno { code } => fail .StepFailed { step: "mkdir($lib_dir)", detail: "errno $code" },
+    }
+    copy_file_mode(opts.blood_bin, join_posix(stage_dir, "blood"), 0o755u32)?
+    copy_file_mode(src_lld, join_posix(stage_dir, "ld.lld"), 0o755u32)?
+    copy_file_mode(src_llvm, join_posix(lib_dir, "libLLVM.so.23.1"), 0o755u32)?
+    copy_file_mode(src_rt, join_posix(lib_dir, "libblood_solace_rt.a"), 0o644u32)?
+    make_libllvm_symlink(lib_dir)?
+    if opts.std_store is .Some(store_dir) && store_dir != "" {
+        copy_tree_recursive(store_dir, join_posix(stage_dir, "std-store"))?
+    }
+    let _ = write_sha256sums(stage_dir)?
+    swap_staged_bundle(stage_dir, out_dir)?
+    join_posix(out_dir, "SHA256SUMS.txt")
+}
+
+priv fn exit_ok(status: std.sys.Exit) -> bool {
+    match status {
+        .Code { code } => code == 0u8,
+        .Signal { .. } | .Unknown => false,
+    }
+}
+
+priv fn run_cmd_step(step: str, cmd: std.sys.Command) needs { std.sys.Process, std.sys.Stdio } fails { SyncFault } {
+    write_line_out("==> $step")
+    let out = try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        std.sys.IoError { .. } => fail .StepFailed { step: step.clone(), detail: "spawn failed for ${cmd.program}" },
+    }
+    if !exit_ok(out.status) {
+        if out.stdout != "" { write_line_err(out.stdout) }
+        if out.stderr != "" { write_line_err(out.stderr) }
+        fail .StepFailed { step: step.clone(), detail: "exited non-zero" }
+    }
+}
+
+priv fn env_entry_key(entry: str) -> str {
+    try {
+        let pos = entry.find("=")?
+        entry[0u64..pos].clone()
+    } catch {
+        std.NotFound { .. } => entry.clone(),
+    }
+}
+
+priv fn contains_key(keys: [str], target: str) -> bool {
+    for k in keys {
+        if k == target { return true }
+    }
+    false
+}
+
+priv fn build_env_list(inherited: [(str, str)], extra: [str]) -> Vec<str> {
+    let override_keys: Vec<str> = ["BLOOD_STD_STORE"]
+    let extra_has_std_store = false
+    for e in extra {
+        let k = env_entry_key(e)
+        if k == "BLOOD_STD_STORE" { extra_has_std_store = true }
+        override_keys.push(k)
+    }
+    let out: Vec<str> = []
+    for (k, v) in inherited {
+        if !contains_key(override_keys, k) {
+            out.push("$k=$v")
+        }
+    }
+    if !extra_has_std_store {
+        out.push("BLOOD_STD_STORE=0")
+    }
+    for e in extra {
+        out.push(e.clone())
+    }
+    out
+}
+
+priv fn base_env_with(extra: [str]) -> Vec<str> needs { std.sys.Env } {
+    build_env_list(std.sys.Env.vars(), extra)
+}
+
+priv fn resolve_verify_libroot(opt_libroot: Option<str>, env_libroot: Option<str>, has_remote: bool) -> Option<str> fails { SyncFault } {
+    if opt_libroot is .Some(dir) && dir != "" { return .Some(dir.clone()) }
+    if env_libroot is .Some(dir) && dir != "" { return .Some(dir.clone()) }
+    if has_remote {
+        fail .Usage { message: "--remote requires --libroot <dir> (or BLOOD_SOLACE_LIBROOT in the environment)" }
+    }
+    .None
+}
+
+priv fn make_blood_cmd(bin: str, args: [str], extra_env: [str]) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = std.sys.command(bin)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let env_list = base_env_with(extra_env)
+    cmd.env = .Some(env_list)
+    cmd
+}
+
+priv fn run_verify(opts: VerifyOptions) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { SyncFault } {
+    for path in ANCHOR_FILES {
+        if !file_exists(path) { fail .MissingAnchor { path: path.clone() } }
+    }
+    write_line_out("ok: anchor files present")
+
+    let check_cmd = make_blood_cmd(opts.blood_bin, ["--all-errors", "check", "compiler/", "std/", "pkg/", "apps/"], [])
+    run_cmd_step("check compiler/ std/ pkg/ apps/", check_cmd)?
+
+    let test_args: Vec<str> = ["test"]
+    for suite in DRIFT_SUITES { test_args.push(suite.clone()) }
+    let test_cmd = make_blood_cmd(opts.blood_bin, test_args, [])
+    run_cmd_step("solace drift & invariant tests", test_cmd)?
+
+    let libroot_opt = resolve_verify_libroot(opts.libroot, std.sys.Env.var("BLOOD_SOLACE_LIBROOT"), opts.remote is .Some(_))?
+    if libroot_opt is .Some(libroot) {
+        let td = try {
+            std.r#test.TempDir.with_prefix("solace-sync-verify")?
+        } catch {
+            err => fail .StepFailed { step: "temp_dir", detail: "$err" },
+        }
+        defer std.r#test.TempDir.close_quiet(move td)
+        let tmp_root = std.r#test.TempDir.path(td)
+        let hello_out = join_posix(tmp_root, "solace-hello")
+        let pal_out = join_posix(tmp_root, "solace-pal")
+        let extra = ["BLOOD_SOLACE_LIBROOT=$libroot"]
+        let hello_cmd = make_blood_cmd(opts.blood_bin, ["build", "--target", "solace-x64", "apps/solace-hello/main.blood", "-o", hello_out], extra)
+        run_cmd_step("cross-build solace-hello", hello_cmd)?
+        let pal_cmd = make_blood_cmd(opts.blood_bin, ["build", "--target", "solace-x64", "apps/solace-pal/main.blood", "-o", pal_out], extra)
+        run_cmd_step("cross-build solace-pal", pal_cmd)?
+        if opts.remote is .Some(remote) {
+            let rem_env = ["BLOOD_SOLACE_LIBROOT=$libroot", "BLOOD_NATIVE_TARGET=solace-x64", "BLOOD_TEST_REMOTE=$remote"]
+            let rem_cmd = make_blood_cmd(opts.blood_bin, ["test", "apps/solace-pal/solace_pal_tests.blood", "--engine", "native"], rem_env)
+            run_cmd_step("remote solace_pal_tests ($remote)", rem_cmd)?
+        }
+    }
+    write_line_out("ok: solace-sync verify passed")
+}
+
+pub fn main() -> u8 {
+    provide { std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio } {
+        let args = std.os.args()
+        let cmd = try {
+            parse_args(args)?
+        } catch {
+            err => {
+                write_line_err("error: ${format_parse_error(err)}")
+                write_line_err(usage_text())
+                return 2u8
+            },
+        }
+        try {
+            match cmd {
+                .Help => {
+                    write_line_out(usage_text())
+                    0u8
+                },
+                .Verify(opts) => {
+                    run_verify(opts)?
+                    0u8
+                },
+                .Bundle(opts) => {
+                    let sums = run_bundle(opts)?
+                    write_line_out("ok: assembled Solace bundle -> ${opts.out_dir} ($sums)")
+                    0u8
+                },
+            }
+        } catch {
+            fault => {
+                write_line_err("error: ${format_sync_fault(fault)}")
+                1u8
+            },
+        }
+    }
+}

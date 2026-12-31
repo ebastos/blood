@@ -2,11 +2,11 @@
 namespace blood.drive_core;
 
 test "solace_libroot_dir_from validates absolute paths and host default" {
-    assert solace_libroot_dir_from("", false) == .Ok("")
-    assert solace_libroot_dir_from("   ", true) == .Ok("/boot/system/lib")
-    assert solace_libroot_dir_from("  /opt/solace/lib  ", false) == .Ok("/opt/solace/lib")
-    assert solace_libroot_dir_from("relative/lib", false) is .Err(_)
-    assert solace_libroot_dir_from("./lib", true) is .Err(_)
+    assert solace_libroot_dir_from("", false) == .Resolved("")
+    assert solace_libroot_dir_from("   ", true) == .Resolved("/boot/system/lib")
+    assert solace_libroot_dir_from("  /opt/solace/lib  ", false) == .Resolved("/opt/solace/lib")
+    assert solace_libroot_dir_from("relative/lib", false) == .Relative("relative/lib")
+    assert solace_libroot_dir_from("./lib", true) == .Relative("./lib")
 }
 
 test "solace_filter_abs_dirs drops relative PATH entries such as dot" {

@@ -1,0 +1,166 @@
+/// Unit tests for `apps/solace-sync`: CLI parsing, bundle layout, symlink, and `SHA256SUMS.txt`.
+namespace solace_sync;
+
+test "parse_args handles verify, bundle, help, and missing flags" {
+    match (try parse_args([])) {
+        .Ok(.Help) => assert true,
+        _ => assert false,
+    }
+    match (try parse_args(["verify", "--blood", "/tmp/blood", "--libroot", "/opt/sol", "--remote", "u@h"])) {
+        .Ok(.Verify(opts)) => {
+            assert opts.blood_bin == "/tmp/blood"
+            assert opts.libroot == .Some("/opt/sol")
+            assert opts.remote == .Some("u@h")
+        },
+        _ => assert false,
+    }
+    match (try parse_args(["bundle", "--blood-bin", "/b", "--llvm-dist", "/l", "--out", "/o", "--std-store", "/s"])) {
+        .Ok(.Bundle(opts)) => {
+            assert opts.blood_bin == "/b"
+            assert opts.llvm_dist == "/l"
+            assert opts.out_dir == "/o"
+            assert opts.std_store == .Some("/s")
+        },
+        _ => assert false,
+    }
+    assert (try parse_args(["bundle", "--blood-bin", "/b"])) is .Err(.MissingRequired { flag: "--llvm-dist" })
+    assert (try parse_args(["verify", "--bogus"])) is .Err(.UnknownFlag { flag: "--bogus" })
+    assert (try parse_args(["verify", "--libroot"])) is .Err(.MissingValue { flag: "--libroot" })
+    assert (try parse_args(["nope"])) is .Err(.UnknownCommand { name: "nope" })
+}
+
+test "hex_digest and sort_strs produce deterministic lowercase SHA256SUMS order" {
+    let sample: [u8; 4] = [0x00u8, 0x0fu8, 0xa5u8, 0xffu8]
+    assert hex_digest(sample) == "000fa5ff"
+    let xs: Vec<str> = ["lib/libblood_solace_rt.a", "blood", "std-store/sysroot.k2", "ld.lld"]
+    sort_strs(mut xs)
+    assert xs == ["blood", "ld.lld", "lib/libblood_solace_rt.a", "std-store/sysroot.k2"]
+}
+
+test "run_bundle assembles expected layout, libLLVM.so symlink, optional std-store, and verified SHA256SUMS.txt" {
+    provide { std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs } {
+        let td = std.r#test.TempDir.with_prefix("solace-sync-bundle")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        let fake_blood = join_posix(root, "blood-src")
+        let dist = join_posix(root, "llvm-dist")
+        let store = join_posix(root, "store-src")
+        let out_dir = join_posix(root, "out-bundle")
+        let _ = try std.os.mkdir_all(join_posix(dist, "bin"))
+        let _ = try std.os.mkdir_all(join_posix(dist, "lib"))
+        let _ = try std.os.mkdir_all(store)
+        std.sys.Fs.write(fake_blood, b"blood-bytes")?
+        std.sys.Fs.write(join_posix(dist, "bin/ld.lld"), b"lld-bytes")?
+        std.sys.Fs.write(join_posix(dist, "lib/libLLVM.so.23.1"), b"llvm-bytes")?
+        std.sys.Fs.write(join_posix(dist, "lib/libblood_solace_rt.a"), b"rt-bytes")?
+        std.sys.Fs.write(join_posix(store, "sysroot.k2"), b"k2-bytes")?
+
+        let sums_path = run_bundle(BundleOptions {
+            blood_bin: fake_blood,
+            llvm_dist: dist,
+            out_dir: out_dir.clone(),
+            std_store: .Some(store),
+        })?
+        assert file_exists(join_posix(out_dir, "blood"))
+        assert file_exists(join_posix(out_dir, "ld.lld"))
+        assert file_exists(join_posix(out_dir, "lib/libLLVM.so.23.1"))
+        assert file_exists(join_posix(out_dir, "lib/libblood_solace_rt.a"))
+        assert file_exists(join_posix(out_dir, "std-store/sysroot.k2"))
+        assert std.sys.Fs.read_link(join_posix(out_dir, "lib/libLLVM.so"))? == "libLLVM.so.23.1"
+
+        let sums_bytes = std.sys.Fs.read(sums_path)?
+        let sums = std.bytes.to_str(sums_bytes)?
+        let blood_h = sha256_file_hex(join_posix(out_dir, "blood"))?
+        assert sums.contains("$blood_h  blood\n")
+        assert sums.contains("  ld.lld\n")
+        assert sums.contains("  lib/libLLVM.so.23.1\n")
+        assert sums.contains("  lib/libblood_solace_rt.a\n")
+        assert sums.contains("  std-store/sysroot.k2\n")
+        assert !sums.contains("SHA256SUMS.txt")
+        let sums_st = std.sys.Fs.stat(sums_path)?
+        assert (sums_st.mode & 0o777u16) == 0o644u16
+    }
+}
+
+test "run_bundle cleans stale files and overwrites read-only 0444 std-store files on re-run" {
+    provide { std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs } {
+        let td = std.r#test.TempDir.with_prefix("solace-sync-rerun")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        let fake_blood = join_posix(root, "blood-src")
+        let dist = join_posix(root, "llvm-dist")
+        let store = join_posix(root, "store-src")
+        let out_dir = join_posix(root, "out-bundle")
+        let _ = try std.os.mkdir_all(join_posix(dist, "bin"))
+        let _ = try std.os.mkdir_all(join_posix(dist, "lib"))
+        let _ = try std.os.mkdir_all(store)
+        std.sys.Fs.write(fake_blood, b"blood-v1")?
+        std.sys.Fs.write(join_posix(dist, "bin/ld.lld"), b"lld-v1")?
+        std.sys.Fs.write(join_posix(dist, "lib/libLLVM.so.23.1"), b"llvm-v1")?
+        std.sys.Fs.write(join_posix(dist, "lib/libblood_solace_rt.a"), b"rt-v1")?
+        std.sys.Fs.write(join_posix(store, "sysroot.k2"), b"k2-v1")?
+
+        let opts = BundleOptions {
+            blood_bin: fake_blood.clone(),
+            llvm_dist: dist.clone(),
+            out_dir: out_dir.clone(),
+            std_store: .Some(store.clone()),
+        }
+        let sums_path = run_bundle(opts)?
+
+        // Plant a stale file and make std-store/sysroot.k2 read-only (0444) to match sealed stores.
+        let stale_path = join_posix(out_dir, "stale-old-artifact")
+        std.sys.Fs.write(stale_path, b"stale")?
+        let out_k2 = join_posix(out_dir, "std-store/sysroot.k2")
+        let ro_fd = std.os.open(out_k2, std.os.O_RDONLY, 0u32)?
+        defer std.os.close_quiet(move ro_fd)
+        std.os.fchmod(ro_fd.borrow().raw_fd(), 0o444u32)?
+
+        // Update source artifacts and re-run into the same --out directory.
+        std.sys.Fs.write(fake_blood, b"blood-v2")?
+        std.sys.Fs.write(join_posix(store, "sysroot.k2"), b"k2-v2")?
+        let _ = run_bundle(BundleOptions {
+            blood_bin: fake_blood,
+            llvm_dist: dist,
+            out_dir: out_dir.clone(),
+            std_store: .Some(store),
+        })?
+
+        assert !file_exists(stale_path)
+        let k2_now = std.bytes.to_str(std.sys.Fs.read(out_k2)?)?
+        assert k2_now == "k2-v2"
+        let sums = std.bytes.to_str(std.sys.Fs.read(sums_path)?)?
+        assert !sums.contains("stale-old-artifact")
+        let blood_h = sha256_file_hex(join_posix(out_dir, "blood"))?
+        assert sums.contains("$blood_h  blood\n")
+    }
+}
+
+test "build_env_list preserves inherited keys and overrides BLOOD_STD_STORE without duplicates" {
+    let inherited: [(str, str); 4] = [
+        ("SSH_AUTH_SOCK", "/tmp/ssh-agent.sock"),
+        ("USER", "main"),
+        ("BLOOD_STD_STORE", "1"),
+        ("BLOOD_SOLACE_LIBROOT", "/old"),
+    ]
+    let env = build_env_list(inherited, ["BLOOD_SOLACE_LIBROOT=/new"])
+    assert env == [
+        "SSH_AUTH_SOCK=/tmp/ssh-agent.sock",
+        "USER=main",
+        "BLOOD_STD_STORE=0",
+        "BLOOD_SOLACE_LIBROOT=/new",
+    ]
+    let env_override = build_env_list(inherited, ["BLOOD_STD_STORE=custom"])
+    let std_store_hits: u64 = 0u64
+    for entry in env_override {
+        if entry.starts_with("BLOOD_STD_STORE=") { std_store_hits += 1u64 }
+    }
+    assert std_store_hits == 1u64
+}
+
+test "resolve_verify_libroot enforces --libroot or BLOOD_SOLACE_LIBROOT when --remote is set" {
+    assert (try resolve_verify_libroot(.None, .None, false)) is .Ok(.None)
+    assert (try resolve_verify_libroot(.None, .Some("/env/lib"), true)) is .Ok(.Some("/env/lib"))
+    assert (try resolve_verify_libroot(.Some("/cli/lib"), .Some("/env/lib"), true)) is .Ok(.Some("/cli/lib"))
+    assert (try resolve_verify_libroot(.None, .None, true)) is .Err(.Usage { .. })
+}

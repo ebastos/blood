@@ -844,8 +844,12 @@ priv fn link_objects_staged(
     let solace_image = is_solace && link_is_image(plan.kind)
     let solace_libroot: str = if solace_image {
         match solace_libroot_dir_checked() {
-            .Ok(dir) => dir,
-            .Err(msg) => fail LinkFault.Cc { at: "link ${plan.out_path}", exit: 1u32, stderr: msg },
+            .Resolved(dir) => dir,
+            .Relative(bad) => fail LinkFault.Cc {
+                at: "link ${plan.out_path}",
+                exit: 1u32,
+                stderr: "BLOOD_SOLACE_LIBROOT must be an absolute directory path (got '$bad')",
+            },
         }
     } else {
         ""

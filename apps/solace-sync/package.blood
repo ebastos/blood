@@ -1,0 +1,9 @@
+/// Pure-Blood verification gate and reproducible native bundle assembler for the
+/// `solace-x64` target on `solace-native`.
+Package {
+    name: "solace_sync"
+    src: "."
+    entry: "solace_sync.main"
+    caps: [.Env, .Fs, .Process, .Stdio]
+    ffi: Ffi {}
+}
